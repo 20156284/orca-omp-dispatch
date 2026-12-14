@@ -28,9 +28,9 @@ def missing_evidence(lines):
         if not path.exists():gone.append(raw)
     return gone
 def cited(lines):
-    """依據要可複核：證據路徑、倉內存在的檔案，或反引號裡的命令。"""
+    """依據要可複核：證據路徑、倉內存在的檔案，或反引號裡的命令（首個詞是程式名，如 `flutter analyze lib`）。"""
     text='\n'.join(lines)
-    if PATH.search(text) or re.search(r'`[^`\n]*\s[^`\n]*`',text):return True
+    if PATH.search(text) or re.search(r'`[A-Za-z0-9_./~-]+\s[^`\n]*`',text):return True
     repo=re.search(r'(?m)^- 倉：`(/[^`]+)`',t.read_text())
     return bool(repo) and any((Path(repo[1])/p).is_file() for p in re.findall(r'[\w.-]+(?:/[\w.-]+)*\.\w+',text))
 # 逐驗收點結構檢核：只看結構，不看用詞
@@ -65,6 +65,8 @@ def structured(ticket_text,review_text):
         loose=sorted({i for i,s,_ in rows if s in ('不適用','不适用') and 1<=i<=len(items)
                       and not re.search('不適用條件|不适用条件',items[i-1])})
         if loose:found.append(f'驗收點 {loose} 工單沒寫不適用條件，不能判不適用')
+    blank=sorted({i for i,s,e in rows if s in ('不適用','不适用') and not e.strip()})
+    if blank:found.append(f'驗收點 {blank} 判不適用但沒寫本次符合的條件')
     bad=sorted({i for i,s,_ in rows if s in ('未驗','未验')})
     if bad:found.append(f'驗收點 {bad} 未驗')
     weak=sorted({i for i,s,e in rows if s in ('通過','通过') and not cited([e])})

@@ -205,8 +205,10 @@ def recorded_versions():
 
 
 def snapshot_scripts():
-    # 整批用同一版腳本：第一次派工時複製進需求目錄，續跑沿用，Bot 中途改共用腳本不會影響這一批
+    # 同一次派工固定副本。下次持鎖續跑先核對舊副本，再切換安裝版。
     copy = plan / '.腳本'
+    if copy.is_symlink() or (plan / '腳本版本.json').is_symlink():
+        raise ValueError('腳本目錄或版本檔為符號連結')
     if not copy.is_dir():
         copy.mkdir()
         for name in SNAPSHOT:
@@ -226,7 +228,47 @@ def snapshot_scripts():
                                  ensure_ascii=False) + '\n')
     actual = {n: hashlib.sha256(p.read_bytes()).hexdigest() for n in (expected or {}) if (p := copy / n).exists()}
     if not expected or actual != expected or sorted(p.name for p in copy.iterdir()) != sorted(expected):
-        raise ValueError(f'{copy} 與首次派工時的版本不符，不續跑；要換新版腳本就刪掉 .腳本/ 再跑')
+        raise ValueError(f'{copy} 與首次派工時的版本不符，不續跑；請先核對副本與帳本，不要刪除副本')
+    # The submitting process holds .plan.lock. Never replace a running batch.
+    if copy.is_symlink() or any(p.is_symlink() for p in copy.iterdir()):
+        raise ValueError('拒絕切換含符號連結的腳本副本')
+    current = {n: hashlib.sha256((scripts / n).read_bytes()).hexdigest() for n in SNAPSHOT}
+    if current != expected:
+        import tempfile
+        version = plan / '腳本版本.json'
+        previous = version.read_bytes() if version.is_file() else None
+        if previous is not None and json.loads(previous) != expected:
+            raise ValueError('版本檔與派工帳本不一致，停止換版')
+        # Keep the original directory until both metadata writes succeed.
+        swap = Path(tempfile.mkdtemp(dir=plan, prefix='.dispatch-swap-'))
+        new, old = swap / 'new', swap / 'old'
+        try:
+            new.mkdir()
+            for name in SNAPSHOT:
+                shutil.copy2(scripts / name, new / name)
+                if hashlib.sha256((new / name).read_bytes()).hexdigest() != current[name]:
+                    raise ValueError('安裝檔變動，稍後重試')
+            copy.rename(old)
+            try:
+                new.rename(copy)
+                version.write_text(json.dumps(current, ensure_ascii=False, indent=1) + '\n')
+                with versions_log.open('a') as out:
+                    out.write(json.dumps(dict(plan=str(plan), at=time.time(), versions=current,
+                                              refreshed=True), ensure_ascii=False) + '\n')
+            except BaseException:
+                if copy.exists():
+                    copy.rename(new)
+                old.rename(copy)
+                if previous is None:
+                    version.unlink(missing_ok=True)
+                else:
+                    version.write_bytes(previous)
+                raise
+            shutil.rmtree(old)
+        finally:
+            if not old.exists():
+                shutil.rmtree(swap, ignore_errors=True)
+        print('已核對原副本，續跑使用目前安裝版；保留工單與驗收紀錄', flush=True)
     return copy
 
 

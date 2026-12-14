@@ -1,4 +1,4 @@
-# orca-omp-dispatch
+# Orca Dispatch
 
 Orca × OMP 多專案並行派工腳本：把一個改代碼的需求拆成工單，交給 [OMP](https://github.com/can1357/oh-my-pi) 代理並行施工，再由另開會話的審查員逐點驗收，通過即封存。
 
@@ -10,7 +10,7 @@ Orca × OMP 多專案並行派工腳本：把一個改代碼的需求拆成工�
 - 逐點驗收：審查首行四選一（过、打回、阻塞、需改工单），每個驗收點一行「驗收點 n｜通過／不適用｜證據」，腳本只查結構、不猜用詞。
 - 封存綁版本：工單、回執、改動檔、審查任一有變，封存失效、整張重驗。
 - 同倉調度：同檔衝突的單依序寫，獨立的單並行；同倉每次只跑一批驗收。
-- 可續跑：每批派工把腳本複製進需求目錄 `.腳本/`，中斷後用同一版續跑；`--recover` 只在確認沒有程序在跑時清鎖。
+- 可續跑：每批派工把腳本複製進需求目錄 `.腳本/`，停止後續跑先核對原副本再換版；`--recover` 只在確認沒有程序在跑時清鎖。
 
 完整設計見 [`docs/design.html`](docs/design.html)，給代理的使用規則見 [`docs/SKILL.md`](docs/SKILL.md)。
 
@@ -29,20 +29,58 @@ Orca × OMP 多專案並行派工腳本：把一個改代碼的需求拆成工�
 | `scripts/routing.json` | 分級對應的施工、驗收模型與抽查設定 |
 | `scripts/dispatch-lab/` | 隔離回歸：假 HOME、替身 `omp`，場景 `s1.sh`–`s11.sh` 與 `gate.py` |
 
-## 需求
+## 安裝與接入
 
-- macOS 或 Linux，`bash`、`python3`、`git`、`jq`
-- [OMP](https://github.com/can1357/oh-my-pi) 命令列，並在其設定裡定義 `routing.json` 用到的模型角色
-- 用 Orca 巡查與回報時需要 [Orca](https://github.com/stablyai/orca) CLI；只在終端派工可不裝
+這是 Orca 生態的第三方派工框架。Orca 負責 Bot 和排程，OMP 跑模型，本專案負責派工、驗收與封存。在 macOS 上透過 launchd 執行背景派工。安裝器不下載模型、不安裝其他外掛、不會重設帳號。請使用一般使用者帳號，勿用 sudo。
 
-腳本預設安裝在 `~/.omp/agent/scripts/`，工作區放在 `~/project/<工作區>/`，需求目錄在 `<工作區>/_tickets/需求-<名稱>/`。
+先備妥 Python 3.10 以上、Git、Bash、jq、OMP 和 Orca CLI。用 `omp config get modelRoles --json` 核對已設定 task、taskHigh、plan、slow、advisor。不同機器需自行設定倉庫、技術棧 Skills、測試裝置及模型權限。本專案不附私人 Bot、帳號或專案設定。
+
+```bash
+git clone https://github.com/20156284/orca-omp-dispatch.git
+cd orca-omp-dispatch
+./dispatch install --dry-run
+./dispatch install
+./dispatch status
+~/.omp/agent/scripts/plan-run.sh --version
+```
+
+接入現有 Bot 時，用 `ls ~/.orca/bots` 找到目錄名，執行 `./dispatch update --bot my-bot`。可重複給多個 `--bot`，首次安裝也可直接指定。只連結 yitiaolong Skill，不替你改寫 Bot 身份或記憶。請在 Bot 的工作規則中指定程式需求使用這個 Skill。已開啟的長對話可能保留歷史文字，實際安裝版本以入口輸出為準。
+
+### 更新、換版與修復
+
+```bash
+git pull --ff-only
+./dispatch update --dry-run
+./dispatch update
+./dispatch status
+```
+
+- 換成指定 Git 版本時，先在乾淨的倉庫執行 `git switch --detach <已檢查的提交或標籤>`，再執行該版的 `./dispatch update`。回主線用 `git switch main`。僅限含安裝器且相容的版本。
+- `./dispatch rollback` 還原前一次更新的受管程式和 Bot 連結，須保留上一份備份。`./dispatch reinstall` 依本機清單重裝同版，適用遺失檔案。遇到未登記的修改先停止，核對差異後再處理。
+- `status` 列出公開來源指紋、實際安裝指紋、Bot 數、背景程序及本機偏差。它不表示每張單都已交付。更新會鎖定新入口，已送出或排隊中的批次繼續用自己的副本。一般批次停止後，下次正式派工在持鎖且核對原副本後才換版。保留工單、封存、證據及該批原有的路由決定。預檢和查看版本不會換版。不要手動刪除副本或鎖。
+- 從手動部署接管，先備份並核對現有檔案。相同來源可用 `./dispatch install --adopt --dry-run`。已有私有修改時加 `--baseline /path/to/trusted-old-checkout` 指向改動前的來源。確認後移除 `--dry-run`。安裝器做三方合併，有衝突就停止。只接管清單列出的腳本、Skill 及直接連到該 Skill 的 Bot，私有相依項需自行保存。
+
+### 卸載與還原
+
+```bash
+./dispatch uninstall --dry-run
+./dispatch uninstall
+```
+
+有活動派工或啟用中的相關巡查時會拒絕卸載。先等工作完成，在 Orca 核對並停用不再需要的相關排程。需要清掉停用的框架巡查時，將第二行換成 `./dispatch uninstall --remove-disabled`。這會逐條備份後刪除匹配的排程及其執行歷史。備份僅供查閱，無法把歷史寫回 Orca。可先加 `--dry-run` 查數量。
+
+卸載只移除清單內檔案、受管連結和已退出的專屬 launchd 項目。手動加在 Bot 裡的指示、原始碼倉庫、工單、證據、用量帳本、訂閱、聊天和其他工具保留。若自行在 Bot 規則中指定了派工入口，永久移除時也請移除該指示。無須清空 Orca 或 OMP。
+
+本機清單在 `~/.omp/orca-dispatch.json`，備份在 `~/.omp/backup/dispatch-*/`。這些可能含私人規則，勿上傳。卸載後可用 `./dispatch install --restore /完整路徑/previous.json` 在同一台機器還原受管程式和連結，只接受自己可信的備份。
 
 ## 使用
 
+工作區預設在 `~/project/<工作區>/`。替換下方路徑後再執行。
+
 ```bash
-cp -R scripts/. ~/.omp/agent/scripts/
-~/.omp/agent/scripts/plan-run.sh --check ~/project/<工作區>/_tickets/需求-<名稱>   # 只預檢
-~/.omp/agent/scripts/plan-run.sh ~/project/<工作區>/_tickets/需求-<名稱>           # 派工或續跑
+plan="$HOME/project/工作區/_tickets/需求-名稱"
+~/.omp/agent/scripts/plan-run.sh --check "$plan"
+~/.omp/agent/scripts/plan-run.sh "$plan"
 ```
 
 工單格式（`工單-<n>-<名稱>.md`）：

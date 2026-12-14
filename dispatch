@@ -1,0 +1,359 @@
+#!/usr/bin/env python3
+"""Install only the dispatch runtime. No network access except the local Orca CLI."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import plistlib
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parent
+HOME = Path.home()
+OMP = HOME / '.omp'
+AGENT = OMP / 'agent'
+BOTS = HOME / '.orca/bots'
+SKILL = 'skill-sets/director/yitiaolong/SKILL.md'
+STATE = OMP / 'orca-dispatch.json'
+FILES = ('dispatch_usage.py item-watch.py omp-stage.py orca-report.sh plan-dispatch.py '
+         'plan-group.py plan-run.sh plan-watch.py routing.json ticket-output.yml '
+         'ticket-quality.py ticket-run.sh ticket_seal.py').split()
+
+
+def require(ok, message):
+    if not ok:
+        raise SystemExit(message)
+
+
+def digest(text):
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def atomic(path, text, mode=0o600):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            f.write(text.encode())
+            f.flush()
+            os.fsync(f.fileno())
+            tmp.chmod(mode)
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def dump(data):
+    return json.dumps(data, ensure_ascii=False, sort_keys=True, indent=1) + '\n'
+
+
+def bundle():
+    src = {'scripts/' + n: (ROOT / 'scripts' / n).read_text() for n in FILES}
+    src[SKILL] = (ROOT / 'docs/SKILL.md').read_text()
+    return src
+
+
+def merge(local, base, new):
+    if local == base or local == new:
+        return new
+    if base == new:
+        return local
+    # Keep private customizations outside the checkout. Never auto-resolve conflicts.
+    with tempfile.TemporaryDirectory(dir=OMP) as tmp:
+        files = [Path(tmp) / k for k in ('local', 'base', 'new')]
+        for path, text in zip(files, (local, base, new)):
+            path.write_text(text)
+        return subprocess.check_output(['git', 'merge-file', '-p', *files], text=True)
+
+
+def link(bot):
+    root = BOTS / bot
+    require(bot and Path(bot).name == bot and bot not in ('.', '..') and
+            root.is_dir() and not root.is_symlink() and not (root/'skills').is_symlink(),
+            'Invalid Bot home: ' + bot)
+    return root / 'skills/yitiaolong'
+
+
+def mine(path):
+    return path.is_symlink() and path.resolve() == (AGENT / SKILL).parent.resolve()
+
+
+def managed(state):
+    for key in state.get('files', {}):
+        require(key.startswith('scripts/') or key == SKILL, 'Invalid manifest')
+        require('..' not in Path(key).parts, 'Invalid path')
+        path = AGENT / key
+        require(not path.is_symlink() and path.resolve().is_relative_to(AGENT.resolve()), str(path))
+        yield key, path
+
+
+def check(state):
+    issues = []
+    for k, p in managed(state):
+        if not p.is_file() or p.read_text() != state['files'][k] or (k.endswith('.sh') and not os.access(p, os.X_OK)):
+            issues.append(k)
+    for bot in state.get('bots', []):
+        if not mine(link(bot)):
+            issues.append(bot)
+    return issues
+
+
+def active():
+    # Detached workers use snapshots, but still need reporting and patrol helpers.
+    rows = subprocess.check_output(['ps','-axo','command='], text=True).splitlines()
+    return [r for r in rows if 'plan-dispatch.py --run-locked ' in r and
+            (str(HOME) + '/') in r]
+
+
+def orca(*args):
+    data = json.loads(subprocess.check_output(
+        [os.getenv('ORCA_CLI_COMMAND') or 'orca','automations',*args,'--json'], timeout=45))
+    require(data.get('ok'), 'Orca CLI failed')
+    return data['result']
+
+
+def schedules():
+    pattern = r'python3 "\$HOME/\.omp/agent/scripts/(plan|item)-watch\.py" check ([\w-]+)'
+    found = {}
+    for item in orca('list')['automations']:
+        cmd = (item.get('precheck') or {}).get('command','')
+        m = re.fullmatch(pattern, cmd)
+        if m:
+            found[item['id']] = (item, m[1], m[2])
+        elif item['enabled'] and any('/scripts/'+s+' check ' in cmd for s in ('plan-watch.py','item-watch.py')):
+            raise SystemExit('Check custom Orca automation before uninstall: '+item['name'])
+    return found
+
+
+def check_uninstall(state):
+    require(not active(), 'Active dispatch jobs. Let them finish before uninstall.')
+    stopped = []
+    for job in (OMP/'run/plan-jobs').glob('omp.plan.*.plist'):
+        label = job.stem
+        require(re.fullmatch(r'omp\.plan\.[0-9a-f]{12}', label), 'Unknown job '+label)
+        job_info = plistlib.loads(job.read_bytes())
+        args = job_info.get('ProgramArguments', [])
+        require(not job.is_symlink() and job_info.get('Label')==label and '--run-locked' in args
+                and any(x.endswith('/.腳本/plan-dispatch.py') for x in args), 'Foreign job: '+label)
+        result = subprocess.run(['launchctl','print',f'gui/{os.getuid()}/{label}'],
+                                text=True, capture_output=True)
+        require(result.returncode == 0 and 'state = not running' in result.stdout
+                or result.returncode != 0 and 'Could not find service' in result.stderr,
+                'Active or unknown job: '+label)
+        stopped.append((job, result.returncode == 0))
+    if not (state['bots'] or (OMP/'run/plan-patrol').exists() or (OMP/'run/item-patrol').exists()):
+        return {}, stopped
+    records = schedules()
+    for item, _, _ in records.values():
+        require(item['enabled'] is False, 'Active Orca schedule: '+item['name']+' — finish or disable it first.')
+    return records, stopped
+
+
+def clean_schedules(records, backup):
+    # Delete only disabled entries whose full definition and history were saved.
+    for key, (item, kind, ident) in records.items():
+        rows, cursor = [], []
+        while True:
+            page = orca('runs','--id',key,'--limit','100',*cursor)
+            rows.extend(page['runs'])
+            if not page.get('nextCursor'):
+                break
+            cursor = ['--cursor',page['nextCursor']]
+        file = backup / (digest(key)+'.json')
+        saved = dict(automation=item, runs=rows)
+        atomic(file, dump(saved))
+        require(json.loads(file.read_text()) == saved, 'Archive verification failed')
+        require(schedules().get(key) == records[key] and
+                orca('runs','--id',key,'--limit','1')['runs'] == rows[:1],
+                'Orca record changed, retry after checking '+key)
+        orca('remove',key)
+        path = OMP/'run'/(kind+'-patrol')/(ident+('.json' if kind=='item' else ''))
+        if path.is_file() and not path.is_symlink() and json.loads(path.read_text()).get('id') == key:
+            atomic(backup/(digest(key)+'.state'),path.read_text())
+            path.unlink()
+
+
+def validate(state):
+    if state:
+        require(state.get('build') == digest(dump(state['files'])), 'Invalid build checksum')
+    for k, v in state.get('files', {}).items():
+        if k.endswith('.py'):
+            compile(v, k, 'exec')
+        elif k.endswith('.json'):
+            json.loads(v)
+        elif k.endswith('.sh'):
+            subprocess.run(['bash', '-n'], input=v, text=True, check=True)
+    for b in state.get('bots', []):
+        p = link(b)
+        require(mine(p) or not os.path.lexists(p), 'Unmanaged link: ' + str(p))
+
+
+def apply(old, new, force=False):
+    files = new.get('files', {})
+    for k, p in sorted(managed(new),key=lambda pair: pair[0]==ENTRY):
+        if force or old.get('files', {}).get(k) != files[k] or not p.exists():
+            atomic(p, files[k], 0o700 if k.endswith('.sh') else 0o600)
+    for b in new.get('bots', []):
+        p = link(b)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if not mine(p):
+            p.symlink_to((AGENT / SKILL).parent)
+    for b in set(old.get('bots', [])) - set(new.get('bots', [])):
+        if mine(link(b)):
+            link(b).unlink()
+    for k, p in managed(old):
+        if k not in files:
+            p.unlink(missing_ok=True)
+    if new:
+        require(not check(new), 'Readback failed')
+        atomic(STATE, dump(new))
+    else:
+        STATE.unlink(missing_ok=True)
+        for d in ((AGENT/SKILL).parent, AGENT/'scripts'):
+            if d.is_dir() and not any(d.iterdir()):
+                d.rmdir()
+
+
+ENTRY = 'scripts/plan-run.sh'
+WRAPPER = """#!/bin/bash
+exec python3 -B - "$0" "$@" <<'DISPATCH_ENTRY'
+import fcntl, json, os, pathlib, subprocess, sys
+root = pathlib.Path.home() / '.omp'
+fd = os.open(root, os.O_RDONLY)
+fcntl.flock(fd, fcntl.LOCK_SH)
+state = json.loads((root / 'orca-dispatch.json').read_text())
+print('Orca Dispatch 4.1', state['version'], 'build', state['build'], flush=True)
+if sys.argv[2:] != ['--version']:
+    cmd = pathlib.Path(sys.argv[1]).with_name('dispatch-inner.sh')
+    sys.exit(subprocess.call(['bash', str(cmd), *sys.argv[2:]]))
+DISPATCH_ENTRY
+"""
+
+
+def prepare(src, old, options):
+    files = {}
+    bots = set(old.get('bots', [])) | set(options.bot)
+    if options.adopt:
+        bots.update(p.parent.parent.name for p in BOTS.glob('*/skills/yitiaolong') if mine(p))
+    for k, v in src.items():
+        p = AGENT / k
+        if k in old.get('base', {}):
+            key = 'scripts/dispatch-inner.sh' if k == ENTRY else k
+            files[k] = merge(old['files'][key], old['base'][k], v)
+        elif os.path.lexists(p):
+            require(options.adopt and p.is_file() and not p.is_symlink(), 'Unmanaged file: ' + str(p))
+            local = p.read_text()
+            if local != v:
+                require(options.baseline, 'Local changes need --baseline OLD_CHECKOUT: ' + k)
+                base = options.baseline / ('docs/SKILL.md' if k == SKILL else k)
+                local = merge(local, base.read_text(), v)
+            files[k] = local
+        else:
+            files[k] = v
+    inner = 'scripts/dispatch-inner.sh'
+    require(inner in old.get('files', {}) or not os.path.lexists(AGENT / inner), 'Entry collision')
+    files[inner] = files[ENTRY]
+    files[ENTRY] = WRAPPER
+    return dict(files=files, base=src, bots=sorted(bots), version=digest(dump(src)),
+                build=digest(dump(files)))
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('action', choices=['install','update','reinstall','status','rollback','uninstall'])
+    parser.add_argument('--bot', action='append', default=[], help='existing Orca Bot directory name')
+    parser.add_argument('--adopt', action='store_true', help='import a trusted manual installation as private changes')
+    parser.add_argument('--baseline', type=Path, help='trusted previous source tree for three-way migration')
+    parser.add_argument('--restore', type=Path, help='restore previous.json from uninstall with install')
+    parser.add_argument('--remove-disabled', action='store_true', help='archive and remove disabled dispatch schedules on uninstall')
+    parser.add_argument('--dry-run', action='store_true')
+    args = parser.parse_args()
+    op = args.action
+    require(not args.restore or not args.bot, 'Restore first, then use update --bot')
+    require(not args.baseline or args.adopt, '--baseline requires --adopt')
+    require(not args.adopt or op == 'install', 'Use --adopt only for the first install')
+    require(not args.bot or op in ('install','update'), 'Use --bot with install/update')
+    os.umask(0o077)
+    OMP.mkdir(exist_ok=True)
+    lock = os.open(OMP, os.O_RDONLY)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    old = json.loads(STATE.read_text()) if STATE.exists() else {}
+    src = bundle()
+    problems = check(old)
+    if op == 'status':
+        print('Installed:', old.get('version','none'), 'Source:', digest(dump(src)),
+              'Bots:',len(old.get('bots',[])), 'Active:',len(active()), 'Drift:', problems)
+        if old:
+            print('Build:',old['build'],'Private overrides:', [k for k,v in old['base'].items() if old['files']['scripts/dispatch-inner.sh' if k==ENTRY else k]!=v])
+        return int(bool(problems) or not old)
+    require(bool(old) == (op != 'install'), 'Already installed: use update' if old else 'Run install first')
+    if problems:
+        missing = all((k in old['files'] and not os.path.lexists(AGENT/k)) or
+                      (k in old['bots'] and not os.path.lexists(link(k))) for k in problems)
+        require(op == 'reinstall' and missing,
+                'Local files changed; refusing overwrite: '+str(problems))
+    require(not args.remove_disabled or op=='uninstall', '--remove-disabled requires uninstall')
+    if args.restore:
+        require(op=='install' and not args.adopt, 'Use install --restore FILE')
+        new = json.loads(args.restore.read_text())
+    elif op == 'uninstall':
+        records, stopped = check_uninstall(old)
+        print(len(records), "disabled schedules", "archive and remove" if args.remove_disabled else "retained")
+        new = {}
+    elif op == 'rollback':
+        require(old.get('previous'), 'No previous installation')
+        new = json.loads(Path(old['previous']).read_text())
+    elif op == 'reinstall':
+        new = dict(old)
+    else:
+        new = prepare(src, old, args)
+    validate(new)
+    paths = list(managed(new))
+    for k, p in paths:
+        if k not in old.get('files', {}) and not args.adopt:
+            require(not os.path.lexists(p), 'File collision: ' + str(p))
+    print(op, len(paths), 'runtime files;', len(new.get('bots',[])), 'Bot links')
+    if args.dry_run:
+        return 0
+    if (op == 'update' and old['files'] == new['files']
+            and old['bots'] == new['bots'] and old['base'] == src):
+        print('Already current')
+        return 0
+    backup = OMP/'backup'/('dispatch-'+str(time.time_ns()))
+    if old and op != 'reinstall':
+        atomic(backup/'previous.json', dump(old))
+        if new:
+            new['previous'] = str(backup/'previous.json')
+        print('Backup:', backup)
+    if op == 'uninstall' and args.remove_disabled:
+        clean_schedules(records, backup/'schedules')
+        require(not check_uninstall(old)[0], 'New schedules detected')
+    if op == 'uninstall':
+        for job, loaded in stopped:
+            if loaded:
+                subprocess.run(['launchctl','bootout',f'gui/{os.getuid()}/{job.stem}'],check=True)
+            job.unlink(missing_ok=True)
+    before = old
+    if args.adopt:
+        before = dict(files={k:p.read_text() for k,p in paths if p.exists()},
+                      bots=[b for b in new['bots'] if mine(link(b))])
+        atomic(backup/'manual.json', dump(before))
+        print('Manual backup:', backup)
+    try:
+        apply(old, new, True)
+    except BaseException:
+        apply(new, before, True)
+        if not old:
+            STATE.unlink(missing_ok=True)
+        raise
+    print('Verified',new.get('version','uninstalled'))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
