@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""替身 omp：不連模型。按控制檔寫回執／審查，留會話檔，記下階段、模型與環境。"""
+import sys,os,json,re,time
+from pathlib import Path
+a=sys.argv[1:]
+home=Path(os.environ['HOME'])
+if a[:2]==['config','get']:
+    print(json.dumps({'value':{'default':'stub/opus:medium','slow':'stub/opus:high','plan':'stub/opus:medium','task':'stub/sonnet:medium','taskHigh':'stub/sonnet:high','advisor':'stub/fable:high'}}));sys.exit(0)
+sid=a[a.index('--session-id')+1];model=a[a.index('--model')+1];level=a[a.index('--thinking')+1] if '--thinking' in a else '';prompt=a[-1]
+d=home/'.omp/agent/sessions/x';d.mkdir(parents=True,exist_ok=True)
+(d/f'0_{sid}.jsonl').write_text(json.dumps({'message':{'role':'user','content':prompt}},ensure_ascii=False)+'\n'+json.dumps({'message':{'role':'assistant','model':model,'usage':{'input':1,'output':1},'content':[]}})+'\n')
+ctl=json.loads(Path(os.environ['STUB_CTL']).read_text())
+stage=next((s for k,s in (('你是施工工人','施工'),('你是审查员','驗收'),('你是最終獨立審查員','驗收'),('只讀複核','複核'),('只讀抽查','抽查'),('只讀診斷','診斷'),('只讀顧問','顧問'),('你是獨立介面測試員','取證')) if prompt.startswith(k)),'?')
+with open(os.environ['STUB_LOG'],'a') as out:out.write(f'{stage} {model}:{level} TICKET_WORKER={os.environ.get("TICKET_WORKER","-")} SAFE_MOBILE_CONFIG={os.environ.get("SAFE_MOBILE_CONFIG","-")}\n')
+def pick(key,default):
+    v=ctl.get(key,default)
+    if isinstance(v,list):
+        n=Path(os.environ['STUB_CTL']+'.'+key+'.n');i=int(n.read_text()) if n.exists() else 0;n.write_text(str(i+1));v=v[min(i,len(v)-1)]
+    return v
+crash=Path(os.environ.get('CRASH_FLAG','/nonexistent'))
+if stage=='施工' and crash.exists():
+    # 模擬施工寫了一半就退出、沒有回執
+    with open(home/'project/T/repo/a.txt','a') as out:out.write(f'partial {time.time()}\n')
+    with open(os.environ['STUB_LOG'],'a') as out:out.write(f'施工中途退出 提示詞提到上次中斷={"上次施工中断" in prompt}\n')
+    crash.unlink();sys.exit(137)
+if stage=='施工':
+    if '上次施工中断' in prompt:
+        with open(os.environ['STUB_LOG'],'a') as out:out.write('續做（提示詞帶上次中斷紀錄）\n')
+    Path(re.search(r'最后把回执写到 (.+?)（简体中文）',prompt)[1]).write_text('改了清單內檔案；靜態檢查通過。\n')
+elif stage=='驗收':
+    review=Path(re.search(r'(?:最后把结论写到|審查寫到) (.+?)(?:（简体中文）|，首行)',prompt)[1])
+    ticket=re.search(r'只核这一张(?:工单|合验单)：(\S+)',prompt)[1]
+    review.write_text(pick('review','过\n核對：清單內檔案已改，實測符合\n依據：{ticket}\n未驗：無\n').replace('{ticket}',ticket).replace('{dir}',str(review.parent)))
+elif stage in ('複核','抽查'):
+    mode=pick(stage,'同意')
+    if mode=='fail':sys.exit(1)
+    if mode=='hang':time.sleep(600)
+    print(mode+'\n依據：替身輸出')
+else:print('替身建議')

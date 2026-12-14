@@ -1,0 +1,5 @@
+tools:
+  artifactSpillThreshold: 24
+  artifactHeadBytes: 5
+  artifactTailBytes: 8
+  artifactTailLines: 100

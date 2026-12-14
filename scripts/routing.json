@@ -1,0 +1,42 @@
+{
+  "policy": "v3.1",
+  "tiers": {
+    "簡單": {
+      "施工": "task",
+      "驗收": "taskHigh",
+      "audit": 0.2
+    },
+    "一般": {
+      "施工": "plan",
+      "驗收": "taskHigh",
+      "audit": 0.2
+    },
+    "複雜": {
+      "施工": "slow",
+      "驗收": "taskHigh",
+      "audit": 0.34
+    },
+    "高風險": {
+      "施工": "slow",
+      "驗收": "taskHigh",
+      "audit": 0.34,
+      "review2": true
+    }
+  },
+  "order": [
+    "簡單",
+    "一般",
+    "複雜",
+    "高風險"
+  ],
+  "trial": {
+    "enabled": false,
+    "tier": "簡單",
+    "施工": "task",
+    "max_files": 2
+  },
+  "sensitive": "資金|资金|轉賬|转账|轉帳|支付|收款|金額|金额|錢包|钱包|紅包|红包|提款|銀行|银行|密碼|密码|權限|权限|授權|授权|登入|登录|登錄|驗證碼|验证码|併發|并发|隱私|隐私|餘額|余额|交易|充值|pay(?!load)|wallet|auth(?!or)|login|(?<!design )token|password|permission",
+  "complex_lines": 200,
+  "complex_files": 5,
+  "complex_paths": "lib/core/|/router|/routes?/|/common/|/shared/|/components?/"
+}
