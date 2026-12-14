@@ -166,9 +166,16 @@ def release_plan_lock(lock):
 
 def busy():
     """還在用這個需求目錄的程序（派工、工人、審查員）。"""
-    listing = subprocess.run(['/bin/ps', '-axo', 'pid=,command='], capture_output=True, text=True).stdout
-    return [line.strip()[:120] for line in listing.splitlines()
-            if str(plan) in line and int(line.split()[0]) != os.getpid()]
+    rows = [line.split(None, 2) for line in subprocess.run(
+        ['/bin/ps', '-axo', 'pid=,ppid=,command='], capture_output=True, text=True).stdout.splitlines()]
+    parent = {int(r[0]): int(r[1]) for r in rows}
+    # 自己和祖先（plan-run.sh 入口、dispatch-inner.sh）命令行也帶需求路徑，不算在用
+    mine, pid = set(), os.getpid()
+    while pid > 1 and pid not in mine:
+        mine.add(pid)
+        pid = parent.get(pid, 0)
+    return [f'{r[0]} {r[2]}'[:120] for r in rows
+            if len(r) == 3 and str(plan) in r[2] and int(r[0]) not in mine]
 
 
 def recover():

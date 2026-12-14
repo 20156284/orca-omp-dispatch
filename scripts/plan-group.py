@@ -39,6 +39,12 @@ def log(message):
         out.write(f'{time.strftime("%F %T")} {repo} 第 {wave} 波 {message}\n')
 
 
+def progress(message):
+    """節點進度：寫 plan.run.log，同時記進原需求的 Orca 事項。"""
+    log(message)
+    dispatch_usage.note(plan, f'{repo.name} 第 {wave} 波：{message}')
+
+
 def scope(ticket):
     text = ticket.read_text().split('\n## 第 ', 1)[0]
     match = re.search(r'^- (?:改的文件|改的檔案)[:：][ \t]*(.*)$', text, re.M)
@@ -234,6 +240,7 @@ def write_one(ticket, paths):
     state = fingerprint(ticket, paths)
     if state:
         checkpoint(ticket).write_text(state)
+    progress('施工完成 ' + ticket.name)
 
 
 def write_batch(pending, scopes):
@@ -452,6 +459,7 @@ def finish(ticket, check, paths):
     second_look(ticket, check)
     ticket_seal.seal(ticket, check, paths)
     checkpoint(ticket).unlink(missing_ok=True)
+    progress('通過並封存 ' + ticket.name)
 
 
 def previous(ticket):
@@ -684,7 +692,7 @@ def verify(tickets,scopes,device,written=False,early=False):
                 fcntl.flock(held.enter_context((locks / f'sim-{udid}.device').open('a+b')), fcntl.LOCK_EX)
             if written and not all(reusable(t,scopes[t]) for t in tickets):
                 raise RuntimeError('送驗前檔案或回執已變，暫停核對')
-
+            progress('開始驗收 ' + '、'.join(t.name for t in tickets))
             if device:
                 # Keep the exclusive device phase, but reuse completed work on a verified resume.
                 if reusable(check, scopes[check]):
@@ -703,7 +711,7 @@ def verify(tickets,scopes,device,written=False,early=False):
                         checkpoint(check).write_text(state)
             else:
                 verdict = run(check, '--review-only' if len(tickets) > 1 else '--single-review')
-        log(f'第 {attempt} 輪：{verdict}')
+        progress(f'第 {attempt} 輪驗收結論「{verdict}」：' + '、'.join(t.name for t in tickets))
         if written and not all(reusable(t,scopes[t]) for t in tickets):
             for t in tickets:
                 review_of(t).write_text('核對中：驗收期間檔案或回執已變，請重新核對。')
@@ -774,4 +782,6 @@ try:
     execute()
 except Exception as error:
     print(f'停止：{error}', file=sys.stderr)
+    if '--check' not in sys.argv[3:]:
+        dispatch_usage.note(plan, f'{repo.name} 第 {wave} 波停止：{error}')
     sys.exit(1)

@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""替身 orca：記下呼叫；事項清單回一筆提到 STUB_ITEM_PLAN 的事項，ORCA_STUB_FAIL 時一律失敗。"""
+import json, os, sys
+with open(os.environ['ORCA_LOG'], 'a') as out:
+    out.write(' '.join(a for a in sys.argv[1:] if a != '--json') + '\n')
+mode = os.environ.get('ORCA_STUB_MODE')
+if mode == 'null':
+    print('null')
+    sys.exit(0)
+if os.environ.get('ORCA_STUB_FAIL'):
+    print(json.dumps({'ok': False, 'error': {'code': 'stub'}}))
+    sys.exit(1)
+args = sys.argv[1:]
+if args[:3] == ['bot', 'item', 'list'] and mode == 'itemsnone':
+    result = {'items': None}
+elif args[:3] == ['bot', 'item', 'list']:
+    result = {'items': [{'number': 7, 'title': '需求 ' + os.environ.get('STUB_ITEM_PLAN', '')}]}
+elif args[:2] == ['terminal', 'create']:
+    result = {'terminal': {'handle': 'term_stub'}}
+else:
+    result = {'ok': True}
+print(json.dumps({'ok': True, 'result': result}, ensure_ascii=False))

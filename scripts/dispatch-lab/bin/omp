@@ -8,7 +8,7 @@ if a[:2]==['config','get']:
     print(json.dumps({'value':{'default':'stub/opus:medium','slow':'stub/opus:high','plan':'stub/opus:medium','task':'stub/sonnet:medium','taskHigh':'stub/sonnet:high','advisor':'stub/fable:high'}}));sys.exit(0)
 sid=a[a.index('--session-id')+1];model=a[a.index('--model')+1];level=a[a.index('--thinking')+1] if '--thinking' in a else '';prompt=a[-1]
 d=home/'.omp/agent/sessions/x';d.mkdir(parents=True,exist_ok=True)
-(d/f'0_{sid}.jsonl').write_text(json.dumps({'message':{'role':'user','content':prompt}},ensure_ascii=False)+'\n'+json.dumps({'message':{'role':'assistant','model':model,'usage':{'input':1,'output':1},'content':[]}})+'\n')
+(d/f'0_{sid}.jsonl').write_text(json.dumps({'message':{'role':'user','content':prompt}},ensure_ascii=False)+'\n'+json.dumps({'message':{'role':'assistant','model':model,'usage':{'input':1,'output':1},'content':[{'type':'toolCall','name':'read','arguments':{'path':'a.txt'}},{'type':'text','text':'替身檢查完成'}]}},ensure_ascii=False)+'\n')
 ctl=json.loads(Path(os.environ['STUB_CTL']).read_text())
 stage=next((s for k,s in (('你是施工工人','施工'),('你是审查员','驗收'),('你是最終獨立審查員','驗收'),('只讀複核','複核'),('只讀抽查','抽查'),('只讀診斷','診斷'),('只讀顧問','顧問'),('你是獨立介面測試員','取證')) if prompt.startswith(k)),'?')
 with open(os.environ['STUB_LOG'],'a') as out:out.write(f'{stage} {model}:{level} TICKET_WORKER={os.environ.get("TICKET_WORKER","-")} SAFE_MOBILE_CONFIG={os.environ.get("SAFE_MOBILE_CONFIG","-")}\n')

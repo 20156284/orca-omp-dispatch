@@ -1,7 +1,9 @@
 """Run one OMP stage with a fresh session and record observed usage."""
 import json
+import os
 from pathlib import Path
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -65,11 +67,15 @@ def run():
     queued = round(time.time() - previous) if previous else None
     start=time.monotonic()
     child = subprocess.Popen(command)
+    viewer = open_viewer(f'{ticket.stem[:24]} {stage}', session, child.pid)
     # 被終止也要記帳：把信號轉給模型進程，等它退出後照常寫用量
     for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(sig, lambda number, _: child.send_signal(number))
     status = child.wait()
     elapsed=round(time.monotonic()-start)
+    if viewer:
+        metrics.orca('terminal', 'wait', '--terminal', viewer, '--for', 'exit', '--timeout-ms', '15000')
+        metrics.orca('terminal', 'close', '--terminal', viewer, '--tab')
     root = Path.home() / '.omp/agent/sessions'
     record = next(root.glob('*/*_' + session + '.jsonl'), None)
     models, levels, skills, usage = set(), set(), set(), []
@@ -122,5 +128,63 @@ def run():
     return status
 
 
+def open_viewer(title, session, pid):
+    """在 Orca 對話派工時，給這個工人開一個終端分頁即時顯示進度，掛在倉或其所屬工作區（~/project/<工作區>）；開不了回 None。"""
+    if not os.environ.get('ORCA_AGENT_SESSION_ID'):
+        return None
+    command = shlex.join([sys.executable, '-B', str(Path(__file__)), 'view', session, str(pid)]) + '; exit'
+    here, projects = Path.cwd(), Path.home() / 'project'
+    for folder in dict.fromkeys([here, *([projects / here.relative_to(projects).parts[0]] if projects in here.parents else [])]):
+        made = metrics.orca('terminal', 'create', '--worktree', 'path:' + str(folder), '--title', title, '--command', command)
+        handle = (made or {}).get('terminal', {}).get('handle') if isinstance((made or {}).get('terminal'), dict) else None
+        if handle:
+            return handle
+    return None
+
+
+def brief(call):
+    args = call.get('arguments') or {}
+    detail = next((args[k] for k in ('i', 'path', 'pattern', 'action', 'command') if isinstance(args.get(k), str)), '')
+    # 命令前面由 hook 自動加的 export 行不顯示
+    detail = ' '.join(line for line in detail.splitlines() if not line.startswith(('export ', 'mkdir -p "$TMPDIR"')))
+    return f"{call.get('name')} {' '.join(detail.split())[:100]}"
+
+
+def view(session, pid):
+    """唯讀跟著工人的會話紀錄，逐行印出它讀了什麼、跑了什麼；工人結束就退出。"""
+    root = Path.home() / '.omp/agent/sessions'
+    record, offset, rest, calls = None, 0, b'', 0
+    while True:
+        try:
+            os.kill(int(pid), 0)
+            alive = True
+        except OSError:
+            alive = False
+        record = record or next(root.glob('*/*_' + session + '.jsonl'), None)
+        if record:
+            with record.open('rb') as stream:
+                stream.seek(offset)
+                chunk = stream.read()
+                offset = stream.tell()
+            *lines, rest = (rest + chunk).split(b'\n')
+            for line in lines:
+                try:
+                    message = json.loads(line).get('message') or {}
+                except ValueError:
+                    continue
+                if message.get('role') != 'assistant':
+                    continue
+                for part in message.get('content') or []:
+                    if isinstance(part, dict) and part.get('type') == 'toolCall':
+                        calls += 1
+                        print(f'{time.strftime("%H:%M:%S")} #{calls} {brief(part)}', flush=True)
+                    elif isinstance(part, dict) and part.get('type') == 'text' and part.get('text', '').strip():
+                        print(f'{time.strftime("%H:%M:%S")} 說：{" ".join(part["text"].split())[:160]}', flush=True)
+        if not alive:
+            break
+        time.sleep(2)
+    print(f'—— 本階段結束，共 {calls} 次工具呼叫 ——', flush=True)
+
+
 if __name__ == '__main__':
-    sys.exit(run())
+    sys.exit(view(*sys.argv[2:4]) if sys.argv[1] == 'view' else run())
