@@ -179,12 +179,13 @@ work() {
     adb -s "$serial" shell 'echo "chrome --disable-fre --no-default-browser-check --no-first-run" > /data/local/tmp/chrome-command-line' && adb -s "$serial" shell am set-debug-app --persistent com.android.chrome >/dev/null
     # safe_mobile 按 AVD 名认装置：emulator-5710 是 pool_1，端口每台加 2；常用路径的别名按仓累积在 $aliases
     (umask 077; jq -n --arg avd "pool_$(( (${serial#emulator-} - 5710) / 2 + 1 ))" --arg pkg "$pkg" --slurpfile a <(cat "$aliases" 2>/dev/null || echo '{}') \
-      '{devices: {android: $avd}, apps: {App: {device: "android", id: $pkg}, Web: {device: "android", id: "com.android.chrome"}}, aliases: $a[0]}' >"$SAFE_MOBILE_CONFIG")
+      '{devices: {android: $avd}, apps: {App: {device: "android", id: $pkg}, Web: {device: "android", id: "com.android.chrome"}, Home: {device: "android", id: "com.google.android.apps.nexuslauncher"}}, aliases: $a[0]}' >"$SAFE_MOBILE_CONFIG")
     define=
     [ -f "$repo/config.json" ] && define=" --dart-define-from-file=config.json"
     device="装置：脚本已替这张单领好共用的安卓模拟器 ${serial}，单做完由脚本卸 App、归还；不要自己领、关、删，也不要另建模拟器（工单里叫你领或建 iPhone、安卓模拟器的，一律改用这台）。
 - App：\`flutter run -d ${serial}${define}\` 起 debug 版，safe_mobile 的 app 填 App。
 - H5：\`flutter run -d web-server${define} --web-hostname 0.0.0.0 --web-port <空闲端口>\`，再 \`adb -s ${serial} shell am start -a android.intent.action.VIEW -d http://10.0.2.2:<端口>/ com.android.chrome\`，safe_mobile 的 app 填 Web；第一次 screen 只看到一个铺满网页区的按钮，tap 它打开 Flutter 无障碍树，之后就能看到页面元素。
+- 系统桌面和桌面弹出的对话框（例如 Chrome 加入主画面后的「新增」确认框）safe_mobile 的 app 填 Home：直接 screen、tap；回桌面用 launch Home（它会按 Home 键），再 screen 找图标、tap 打开。
 - 界面操作一律用 safe_mobile：先 list 看有没有现成别名，有就用 alias 一步走到；没有就 screen 拿元素的角色、坐标和临时 id，tap 按 id 点，swipe 滑动。不靠截图认字、不 OCR、不用 adb 或 simctl 按坐标点。页面文字脱敏时只给字数，判断靠结构和 dart MCP，不要设法读原文。
 - 走通一条新路径（例如冷启动关掉弹窗、进会员中心）后，把它记成别名加进 ${SAFE_MOBILE_CONFIG} 的 aliases（当场生效，单做完脚本存回这个仓的别名库，下一张单直接能用；已有的不删）。格式：键是别名，值是 {\"app\":\"App 或 Web\",\"description\":\"一句话\",\"steps\":[{\"launch\":true},{\"wait\":1500},{\"tap\":{\"text\":\"源码里的按钮文字\"}},{\"tap\":{\"identifier\":\"Semantics 标识\"}},{\"tap\":{\"role\":\"image\",\"index\":-1}},{\"tap\":{\"text\":\"知道了\"},\"optional\":true},{\"swipe\":\"up\"}]}；text 从源码取、不从屏幕读，匹配整段标签或其中一行；没有文字和标识的图标钮用 role＋index（screen 里这个角色的第几个，从 1 数；负数倒数，弹窗盖在页面上时关闭钮常是最后一个，用 -1，页面上的图片数会变，正数序号靠不住）；时有时无的弹窗加 optional，找不到就跳过，但 role＋index 在弹窗没出现时会点中页面上的元素，所以只用在必定出现的弹窗上。这个文件的其他部分不改。别名只记一次、试跑一次，跑不通就删掉这条、照常按 id 点，不反复调试别名（别名是给下一张单省时间的，不是这张单的活）。
 - 工单要截图留证时，用 \`adb -s ${serial} exec-out screencap -p > 证据路径.png\` 存成文件，存完不打开、不读图（脱敏管不到图片）。
