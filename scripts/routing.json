@@ -1,25 +1,26 @@
 {
-  "policy": "v3.1",
+  "policy": "v4",
+  "auto_upgrade": false,
   "tiers": {
     "簡單": {
       "施工": "task",
       "驗收": "taskHigh",
-      "audit": 0.2
+      "audit": 0
     },
     "一般": {
-      "施工": "plan",
+      "施工": "task",
       "驗收": "taskHigh",
-      "audit": 0.2
+      "audit": 0
     },
     "複雜": {
-      "施工": "slow",
+      "施工": "task",
       "驗收": "taskHigh",
-      "audit": 0.34
+      "audit": 0
     },
     "高風險": {
       "施工": "slow",
       "驗收": "taskHigh",
-      "audit": 0.34,
+      "audit": 0,
       "review2": true
     }
   },

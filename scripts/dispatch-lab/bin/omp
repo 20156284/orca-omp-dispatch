@@ -23,6 +23,11 @@ if stage=='施工' and crash.exists():
     with open(home/'project/T/repo/a.txt','a') as out:out.write(f'partial {time.time()}\n')
     with open(os.environ['STUB_LOG'],'a') as out:out.write(f'施工中途退出 提示詞提到上次中斷={"上次施工中断" in prompt}\n')
     crash.unlink();sys.exit(137)
+if stage=='施工' and os.environ.get('STUB_BUILD_SLEEP'):
+    # 記下施工起訖，看同檔依序、獨立並行
+    name=re.search(r'只做这一张工单：(\S+)',prompt)[1].rsplit('/',1)[-1]
+    begin=time.time();time.sleep(float(os.environ['STUB_BUILD_SLEEP']))
+    with open(os.environ['STUB_LOG'],'a') as out:out.write(f'區間 {name} {begin:.2f} {time.time():.2f}\n')
 if stage=='施工':
     if '上次施工中断' in prompt:
         with open(os.environ['STUB_LOG'],'a') as out:out.write('續做（提示詞帶上次中斷紀錄）\n')
@@ -30,7 +35,10 @@ if stage=='施工':
 elif stage=='驗收':
     review=Path(re.search(r'(?:最后把结论写到|審查寫到) (.+?)(?:（简体中文）|，首行)',prompt)[1])
     ticket=re.search(r'只核这一张(?:工单|合验单)：(\S+)',prompt)[1]
-    review.write_text(pick('review','过\n核對：清單內檔案已改，實測符合\n依據：{ticket}\n未驗：無\n').replace('{ticket}',ticket).replace('{dir}',str(review.parent)))
+    # 預設通過：每張單一行逐點結果；合驗按工單分節
+    members=re.findall(r'(?m)^## (工單-[^/\n]+\.md)$',Path(ticket).read_text())
+    passed='过\n'+(''.join(f'## {m}\n- 驗收點 1｜通過｜{review.parent/m}\n' for m in members) or '- 驗收點 1｜通過｜{ticket}\n')
+    review.write_text(pick('review',passed).replace('{ticket}',ticket).replace('{dir}',str(review.parent)))
 elif stage in ('複核','抽查'):
     mode=pick(stage,'同意')
     if mode=='fail':sys.exit(1)

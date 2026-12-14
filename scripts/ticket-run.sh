@@ -97,10 +97,14 @@ $rules
 
 review_prompt="你是审查员，只核这一张工单：$ticket
 先按原始需求与验收点独立检查，再核对回执：${receipt}。仅在证据不足时按需读日志：${log}"
+# 驗證單沒有施工，審查員直接按原需求逐點核，不核施工回執
+[ -n "$verify_only" ] && review_prompt="你是审查员，只核这一张工单：$ticket
+这是只验不改的验证单，没有施工：直接按原始需求与验收点逐点核实际版本，不核施工回执。"
 [ -n "$review_only" ] && review_prompt="你是审查员，只核这一张合验单：$ticket
-它列的几张工单改在同一个仓、已各自写完代码，回执路径写在单里；上机一次把几张单的验收点一起过，结论按张写。若打回，在第一行「打回」后，为每个失败工单单独写一行「返工：工單-序号-名称.md」，照抄文件名，不带路径，随后写问题。通过的单不列返工。"
+它列的几张工单改在同一个仓、已各自写完代码，回执路径写在单里；上机一次把几张单的验收点一起过，结论按张写。标了「類型：驗證」的单没有施工，不核它的回执。若打回，在第一行「打回」后，为每个失败工单单独写一行「返工：工單-序号-名称.md」，照抄文件名，不带路径，随后写这张的问题和它的「打回类型」。通过的单不列返工。"
+[ -n "$verify_only" ] || review_prompt="$review_prompt
+- 核对回执里的证据和仓里的代码改动（git diff 只读）。"
 review_prompt="$review_prompt
-- 核对回执里的证据和仓里的代码改动（git diff 只读）。
 $check
 - 要上机的你自己上机复核一遍，不拿工人的证据代替：工人可能漏看溢出。
 - 溢出（overflowed）、运行时报错一律算不过；代码要合必读 skill：${must:-（这个仓没有）}。
@@ -142,12 +146,13 @@ work() {
       echo "裝置領取失敗：iPhone 模擬器 $udid 沒能開機" >"$review"
       rmdir "$lock"; exit 1
     fi
-    (umask 077; jq -n --arg udid "$udid" '{devices: {ios: $udid}, apps: {Web: {device: "ios", id: "com.apple.mobilesafari"}}, aliases: {}}' >"$SAFE_MOBILE_CONFIG")
+    (umask 077; jq -n --arg udid "$udid" '{devices: {ios: $udid}, apps: {Web: {device: "ios", id: "com.apple.mobilesafari"}, Home: {device: "ios", id: "com.apple.springboard"}}, aliases: {}}' >"$SAFE_MOBILE_CONFIG")
     define=
     [ -f "$repo/config.json" ] && define=" --dart-define-from-file=config.json"
     device="装置：本单只在 iPhone 模拟器 ${udid} 的 Safari 里验 H5 网页版，脚本已开好机、单做完由脚本关；项目没有 iPhone App，不要跑 iOS App，不领安卓模拟器，不用 Chrome、Playwright 或别的浏览器代替。
 - 起网页：\`flutter run -d web-server${define} --web-port <空闲端口>\`，再 \`xcrun simctl openurl ${udid} http://127.0.0.1:<端口>/\` 用 Safari 打开。
 - 界面操作一律用 safe_mobile，app 填 Web（Safari 刚打开时 screen 可能回 APP_NOT_FOREGROUND，过几秒再 screen）：screen 拿元素的角色、坐标和临时 id，tap 按 id 点，swipe 滑动；第一次 screen 只看到一个铺满网页区的按钮，tap 它打开 Flutter 无障碍树。不 OCR、不按坐标点。页面文字脱敏时只给字数，判断靠结构、回包和 flutter run 输出。
+- 回桌面（例如加入主画面后从图标打开 PWA）用 safe_mobile launch Home，再 screen 找图标、tap 打开。
 - 截图留证用 \`xcrun simctl io ${udid} screenshot 证据路径.png\`，存完不打开、不读图。"
   fi
   # macOS 的 /bin/bash 是 3.2，没有 BASHPID；占用记在这个子 shell 的进程号上
@@ -233,26 +238,43 @@ $check
 $rules
 $device" >>"$log" 2>&1
       if [ "$?" -eq 0 ] && [ -s "$evidence" ]; then
-        review_prompt="你是最終獨立審查員。先核原始工單 ${ticket}、代碼 diff 和規範，後核回執 $receipt 及獨立測試員上機紀錄 ${evidence}。核查證據原件、版本和所有驗收條件，獨立抽驗最重要的 1–2 條路徑，覆蓋已證實的項目不整套重跑。若風險高、證據不足、存在矛盾或邊界不明，親自完整上機。只核不改。審查寫到 ${review}，首行只能是过、打回、阻塞或需改工单；打回寫出文件、原因和驗法；要修的檔不在工單清單裡寫需改工单並列出要加的檔。
+        receipt_check="後核回執 $receipt 及"
+        [ -n "$verify_only" ] && receipt_check="再核"
+        review_prompt="你是最終獨立審查員。先核原始工單 ${ticket}、代碼 diff 和規範，${receipt_check}獨立測試員上機紀錄 ${evidence}。核查證據原件、版本和所有驗收條件，獨立抽驗最重要的 1–2 條路徑，覆蓋已證實的項目不整套重跑。若風險高、證據不足、存在矛盾或邊界不明，親自完整上機。只核不改。審查寫到 ${review}，首行只能是过、打回、阻塞或需改工单；打回寫出文件、原因和驗法；要修的檔不在工單清單裡寫需改工单並列出要加的檔。
 $rules"
       fi
     fi
     review_prompt="$review_prompt
 - 若本單已有先前驗收證據，先盤點證據目錄、操作紀錄和當前版本。沿用同版本已核實結果，僅補未覆蓋項及必要獨立抽核；禁止重做有副作用的操作，狀態不明先查證。
-- 引用完整實際路徑，不用省略號。核對欄只寫本輪結論，前輪未驗的原文放在依據並說明本輪如何補核。逐張對照自檢明細、回執、原始需求與可重現的實測證據。不得忽略有關錯誤或把缺失證據當作通過。編譯失敗或條件未覆蓋不可通過。禁止把明確外部阻塞當成代碼缺陷反覆重派，若確實無法核實首行寫阻塞，列出喚醒條件。
+- 引用完整實際路徑，不用省略號。逐張對照自檢明細、原始需求與可重現的實測證據。不得忽略有關錯誤或把缺失證據當作通過。編譯失敗或條件未覆蓋不可通過。禁止把明確外部阻塞當成代碼缺陷反覆重派，若確實無法核實首行寫阻塞，列出喚醒條件。
 - 自檢非零不得直接通過。只有獨立對照基線證明與本單無關且全部條件另有實證，才可另列「自檢例外：工單檔名.md 基線命令、結果及替代驗證證據」。
-- 通過時必須各自另起一行，以「核對：」「依據：」「未驗：無」開頭，前兩項填具體路徑、實測結果與證據；依據至少寫一個證據檔完整路徑、倉內檔案路徑或反引號包住的命令。另按工單「驗收點」的順序逐條各寫一行「- 驗收點 n｜通過／未驗／不適用｜證據路徑或理由」，一條都不漏；有任何一條未驗就不能判过。只對本批做結論。"
+- 按工單「驗收點」的編號逐條各寫一行「- 驗收點 n｜通過／不適用／未驗｜證據或理由」，一條不漏、不重號。通過的寫證據檔完整路徑、倉內檔案路徑或反引號包住的命令，引用的檔必須存在；有任何一條未驗就不能判过；「不適用」只用在工單該點寫明「不適用條件」且條件成立時。合驗每張工單一節「## 工單檔名.md」，節內寫這張的逐點行。只對本批做結論。
+- 打回時另起一行寫「打回類型：介面」或「打回類型：邏輯」（間距、顏色、文案、對齊算介面；判斷、狀態、資料錯算邏輯）。
+- 交卷前跑一次 python3 '$quality' lint '$ticket'，它只查結構；有問題就改審查到通過再結束。"
     python3 "$stage" 驗收 "$ticket" --config "$output_config" --auto-approve --max-time 60m --only-mcp="$mcp" "${skills[@]}" "$review_prompt
 $device" >>"$log" 2>&1
     if [ "$?" -ne 0 ] || [ ! -s "$review" ]; then
       printf '審查中斷\n看日志 %s\n' "$log" >"$review"
     elif ! python3 "$quality" validate "$ticket" >>"$log" 2>&1; then
-      echo '未取得有效驗收結論' >>"$log"
-      if grep -Eq '^(过|過)[[:space:]]*$' <(head -1 "$review"); then
-        printf '審查中斷：證據檢核器異常，請核對日誌。\n' >"$review"
+      # 結構檢查擋下：同一輪自動補驗一次，只補缺的點；再不過就停，不算程式返工
+      problem=$(head -1 "$review")
+      printf '結構檢查未過，自動補驗一次：%s\n' "$problem" >>"$log"
+      python3 "$stage" 驗收 "$ticket" --config "$output_config" --auto-approve --max-time 30m --only-mcp="$mcp" "${skills[@]}" "$review_prompt
+- 這是補驗：上一份審查被結構檢查擋下（${problem}）。已核實的結果沿用，只補缺的驗收點、改正格式，不重做有副作用的操作；整份重寫到 ${review}。
+$device" >>"$log" 2>&1
+      if [ "$?" -ne 0 ] || [ ! -s "$review" ]; then
+        printf '審查中斷\n補驗沒有完成，看日志 %s\n' "$log" >"$review"
+        rmdir "$lock"
+        exit 1
       fi
-      rmdir "$lock"
-      exit 1
+      if ! python3 "$quality" validate "$ticket" >>"$log" 2>&1; then
+        echo '補驗後仍未取得有效驗收結論' >>"$log"
+        if grep -Eq '^(过|過)[[:space:]]*$' <(head -1 "$review"); then
+          printf '審查中斷：證據檢核器異常，請核對日誌。\n' >"$review"
+        fi
+        rmdir "$lock"
+        exit 1
+      fi
     fi
   fi
   rmdir "$lock"

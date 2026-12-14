@@ -1,6 +1,6 @@
 """One repository/wave. Hold declared paths through review, including retries."""
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 import fcntl
 import hashlib
@@ -13,6 +13,7 @@ import threading
 import time
 import unicodedata
 
+import dispatch_usage
 import ticket_seal
 
 runner = Path(__file__).with_name('ticket-run.sh')
@@ -35,7 +36,7 @@ identity = key(repo)[:20]
 
 def log(message):
     with (plan / 'plan.run.log').open('a') as out:
-        out.write(f'{time.strftime("%H:%M:%S")} {repo} 第 {wave} 波 {message}\n')
+        out.write(f'{time.strftime("%F %T")} {repo} 第 {wave} 波 {message}\n')
 
 
 def scope(ticket):
@@ -68,6 +69,17 @@ def scope(ticket):
 
 def verification(ticket):
     return bool(re.search(r'(?m)^- (?:類型|类型)：(?:驗證|验证)', ticket.read_text().split('\n## 第 ', 1)[0]))
+
+
+def ios_lane(tickets):
+    # 只用 iOS 模擬器的驗證單走獨立驗收鎖，可和安卓驗收並行；回傳模擬器 UDID，不符則 None
+    found = [re.search(r'(?m)^- (?:裝置|装置)：(.+)$', t.read_text().split('\n## 第 ', 1)[0]) for t in tickets]
+    if not all(found) or not all(map(verification, tickets)):
+        return None
+    text = ' '.join(m[1] for m in found)
+    if not re.search(r'iOS|iPhone|iPad', text, re.I) or re.search(r'Android|安卓|emulator|Pixel', text, re.I):
+        return None
+    return sorted({u.upper() for u in re.findall(r'[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}', text, re.I)})
 
 
 @contextmanager
@@ -127,37 +139,27 @@ def intent(kind):
 
 
 def admit_queue():
-    # 所有倉和並行工人共用一次開工決定。只在取得 phase 後檢查。
+    # 開工前核一次本批副本沒被改過；每批始終用送出時的副本，線上換版不影響排隊中的批次
     lock = plan / '.plan.lock'
-    version = plan / '腳本版本.json'
     if runner.parent != plan / '.腳本' or not (lock / 'owner.json').exists():
         return
     with (lock / 'owner.json').open('r') as guard:
         fcntl.flock(guard, fcntl.LOCK_EX)
         if (lock / 'started').exists():
             return
-        if (lock / 'reload').exists():
-            raise SystemExit(75)
-        common = Path.home() / '.omp/agent/scripts'
-        expected = json.loads(version.read_text())
+        expected = json.loads((plan / '腳本版本.json').read_text())
         if not expected:
             raise RuntimeError('缺少派工版本')
         if any(hashlib.sha256((runner.parent / n).read_bytes()).hexdigest() != v for n,v in expected.items()):
             raise RuntimeError('排隊副本有異動，停止核對')
-        prior = any(f.name.startswith(('回執-', '審查-', '操作紀錄', '用量.md', '匯總.md', '.通過-', '工單執行', '.施工-', '自檢-'))
-                    or (f.name.startswith('工單-') and f.name.endswith('.run.log')) for f in plan.iterdir())
-        if not prior and any(hashlib.sha256((common / n).read_bytes()).hexdigest() != v for n,v in expected.items()):
-            (lock / 'reload').touch()
-            log('純排隊偵測新版，交由派工重驗版本')
-            raise SystemExit(75)
         (lock / 'started').touch()
 
 
 @contextmanager
-def phase(exclusive):
+def phase(exclusive, lane=''):
     # Independent plans can write together. Validation sees a stable checkout.
-    # 有驗收在排隊時，新的施工先讓路，免得驗收一直被插隊
-    with (locks / (identity + '.phase')).open('a+b') as handle:
+    # 有驗收在排隊時，新的施工先讓路；施工兩把都拿共享，兩條驗收道各拿一把獨佔
+    with (locks / (identity + '.phase')).open('a+b') as handle, (locks / (identity + '.phase.ios')).open('a+b') as ios:
         if not exclusive:
             since = time.monotonic()
             while (owner := waiting('.intent')):
@@ -166,11 +168,12 @@ def phase(exclusive):
                     since = time.monotonic()
                 time.sleep(5)
             fcntl.flock(handle, fcntl.LOCK_SH)
+            fcntl.flock(ios, fcntl.LOCK_SH)
             admit_queue()
             yield
             return
         with intent('.intent'):
-            fcntl.flock(handle, fcntl.LOCK_EX)
+            fcntl.flock(ios if lane else handle, fcntl.LOCK_EX)
             admit_queue()
             yield
 
@@ -320,6 +323,7 @@ def ensure_route(ticket, paths):
     save_route(ticket, dict(tier=tier, reason=reason[1] if reason else '未寫，按表頭預設', policy=policy['policy'],
                             arm=arm, roles=roles(tier, arm == 'trial'), audit=rule['audit'],
                             review2=bool(rule.get('review2')), upgraded=[], rejects=0, created=time.time()))
+    dispatch_usage.event(ticket, '首次派工', tier=tier)
 
 
 GENERATED = re.compile(r'(^|/)(l10n|i18n|generated|gen|locales?)/|\.(g|freezed|gr|config)\.dart$|(^|/)messages_[^/]*\.dart$|\.arb$|\.lock$')
@@ -357,6 +361,9 @@ def reassess(ticket, paths):
                 data = stream.read(1 << 20)
             if b'\0' not in data[:8192]:
                 added.extend(data.decode(errors='replace').splitlines())
+    # routing.json 關掉自動升級時只留送驗 diff 作證據
+    if not policy.get('auto_upgrade', True):
+        return
     names = [n for n in (names or re.findall(r'(?m)^\+\+\+ b/(.+)$', diff)) if not GENERATED.search(n)]
     state = load_route(ticket)
     order = policy['order']
@@ -458,7 +465,15 @@ def previous(ticket):
     if head in ('过', '過'):
         review.write_text(text)
         gate = subprocess.run([sys.executable, '-B', runner.with_name('ticket-quality.py'), 'validate', ticket])
-        return '过' if gate.returncode == 0 else '未過檢核'
+        # 帳本列有排隊秒數的是新版審查員寫的：漏寫逐點行已補驗過一次，不再重驗
+        if gate.returncode != 2 or 'queued' in (ticket_seal.review_session(ticket) or {}):
+            return '过' if gate.returncode == 0 else '未過檢核'
+        # 發布前的舊格式「过」沒有逐點行：沿用施工，只按新格式重驗
+        log('舊格式審查沒有逐點結果，只重驗 ' + ticket.name)
+        state = fingerprint(ticket, scope(ticket))
+        if state and not checkpoint(ticket).exists():
+            checkpoint(ticket).write_text(state)
+        return None
     # 阻塞解除：負責人在需求目錄寫了「解除阻塞-工單名.md」（條件、依據），就只重驗這張
     note = plan / ('解除阻塞-' + ticket.name)
     if head.startswith('阻塞') and note.is_file() and note.stat().st_size and note.stat().st_mtime > review.stat().st_mtime:
@@ -485,21 +500,14 @@ def review_ticket(tickets):
     return merged
 
 
-def diagnose(stage, rejected, check):
-    report = plan / f'{stage}-{check.name}'
-    names = ', '.join(str(t) for t in rejected)
-    prompt = (f'只讀{stage}。涉及工單 {names}。讀工單、回執和最新審查 {review_of(check)}，'
-              '依據代碼及已試方法給根因、文件行號、最小修正和驗證方式。證據不足就標出缺口。'
-              '只輸出 500 字內繁體中文建議，不寫檔。')
-    log(f'同一工單持續未過，請{stage}只讀查因：{names}')
-    cmd = [sys.executable, '-B', runner.with_name('omp-stage.py'), stage, check,
-           '--config', runner.with_name('ticket-output.yml'), '--max-time', '15m',
-           '--tools', 'read,grep,glob', '--no-title', prompt]
-    result = subprocess.run(cmd, cwd=repo, stdout=subprocess.PIPE, text=True, env=reader_env())
-    if result.returncode or not result.stdout.strip():
-        raise RuntimeError(f'{stage}未完成，請核對用量和日誌')
-    report.write_text(result.stdout.strip() + '\n')
-    return report
+REJECT_TYPE = re.compile(r'(?m)^\s*(?:[-*]\s*)?(?:\*\*)?打回[類类]型(?:\*\*)?[：:]\s*(?:\*\*)?(介面|界面|邏輯|逻辑)')
+
+
+def reject_type(feedback, name=None):
+    """審查員寫的「打回類型：介面／邏輯」；合驗先找這張「返工：」段落裡的，沒寫當介面。"""
+    block = name and re.search(r'(?ms)^返工：' + re.escape(name) + r'[ \t]*$(.*?)(?=^返工：|\Z)', feedback)
+    found = (block and REJECT_TYPE.search(block[1])) or REJECT_TYPE.search(feedback)
+    return ('邏輯' if found[1] in ('邏輯', '逻辑') else '介面', True) if found else ('介面', False)
 
 
 def execute():
@@ -516,8 +524,12 @@ def execute():
     # 不寫分級就全按一般，簡單級永遠用不到：新單一律先寫分級
     untiered = [t.name for t in tickets if fresh and not declared_tier(t)]
     if untiered:
-        raise ValueError('工單頭要有剛好一行分級、四選一只寫一個值（簡單、一般、複雜、高風險），例如「- 分級：一般」：'
-                         + '、'.join(untiered))
+        raise ValueError('工單頭要有剛好一行分級，只寫一般或高風險，例如「- 分級：一般」：' + '、'.join(untiered))
+    pointless = [t.name for t in tickets if fresh and subprocess.run(
+        [sys.executable, '-B', runner.with_name('ticket-quality.py'), 'points', t],
+        capture_output=True, text=True).stdout.strip() in ('', '0')]
+    if pointless:
+        raise ValueError('工單要有「## 驗收點」並逐條編號列出，每條寫清預期結果：' + '、'.join(pointless))
     stuck = []
     if '--check' not in sys.argv[3:]:
         if (plan / '.plan.lock/flow-v2').is_file():
@@ -648,15 +660,28 @@ def verify(tickets,scopes,device,written=False,early=False):
              and ticket_seal.original(review_of(t).read_text()).startswith('打回')]
     if spent:
         raise RuntimeError('、'.join(spent) + ' 已三退，工單沒改，不原樣重派')
+    # 驗證單被打回過、工單沒改：這張停下不重驗，交負責人另開修復單；同組其他單照常
+    halted = [f'{t.name} 驗證單已被打回，工單沒改，不重驗；請另開修復單' for t in tickets if verification(t) and failures[t]]
+    tickets = pending = [t for t in tickets if not (verification(t) and failures[t])]
+
+    def stop(message=None):
+        raise RuntimeError('；'.join(([message] if message else []) + halted))
+    if not tickets:
+        stop()
     check = review_ticket(tickets)
     for attempt in range(1, 4):
-        if not device and (not written or attempt>1):
+        if not device and (not written or attempt>1) and pending:
             write_batch(pending, scopes)
         for ticket in tickets:
             reassess(ticket, scopes[ticket])
         log("等待分批驗收" if early else "等待獨佔驗收或上機")
-        with (locks / (identity + '.review')).open('a+b') as gate, phase(not early):
+        simulators = ios_lane(tickets)
+        lane = '' if simulators is None else '.ios'
+        with (locks / (identity + '.review' + lane)).open('a+b') as gate, phase(not early, lane), ExitStack() as held:
             fcntl.flock(gate,fcntl.LOCK_EX)
+            # 同一台 iOS 模擬器跨倉也一次只給一張單
+            for udid in simulators or ():
+                fcntl.flock(held.enter_context((locks / f'sim-{udid}.device').open('a+b')), fcntl.LOCK_EX)
             if written and not all(reusable(t,scopes[t]) for t in tickets):
                 raise RuntimeError('送驗前檔案或回執已變，暫停核對')
 
@@ -693,13 +718,13 @@ def verify(tickets,scopes,device,written=False,early=False):
                     finish(ticket, check, scopes[ticket])
                 except RuntimeError as error:
                     argued.append(str(error))
-            if argued:
-                raise RuntimeError('；'.join(argued))
+            if argued or halted:
+                stop('；'.join(argued))
             return
         if verdict.startswith(('需改工單', '需改工单')):
-            raise RuntimeError(f'要改工單清單，不自動返工，見 {review_of(check).name}')
+            stop(f'要改工單清單，不自動返工，見 {review_of(check).name}')
         if verdict != '打回':
-            raise RuntimeError(f'請核對 {review_of(check).name}')
+            stop(f'請核對 {review_of(check).name}')
         feedback = review_of(check).read_text()
         if len(tickets) > 1:
             names = set(re.findall(r'^返工：(.+)$', feedback, re.M))
@@ -707,27 +732,37 @@ def verify(tickets,scopes,device,written=False,early=False):
             if not pending or len(pending) != len(names):
                 raise ValueError('合驗返工清單缺失或無效')
         if re.search(r'(?m)^\s*(?:需改工單|需改工单)', feedback):
-            raise RuntimeError('審查要求調整工單，暫停核對，不自動返工')
+            stop('審查要求調整工單，暫停核對，不自動返工')
         for ticket in pending:
+            kind, written_type = reject_type(feedback, ticket.name if len(tickets) > 1 else None)
             checkpoint(ticket).unlink(missing_ok=True)
             failures[ticket] += 1
+            dispatch_usage.event(ticket, '打回', type=kind, written=written_type, rejects=failures[ticket],
+                                 check=check.name)
             if route_file(ticket).exists():
                 state = load_route(ticket)
                 state['rejects'] = failures[ticket]
+                state['reject_types'] = state.get('reject_types', []) + [kind]
+                if verification(ticket):
+                    state['rejects_sha'] = ticket_seal.digest(ticket)
                 save_route(ticket, state)
-        stuck = [t for t in pending if failures[t] >= 3]
+            log(f'打回 {ticket.name}，類型：{kind}{"" if written_type else "（審查沒寫，當介面）"}')
+        refused = [t for t in pending if verification(t)]
+        halted += [f'{t.name} 驗證單被打回，不自動重驗；請另開修復單，見 {review_of(check).name}' for t in refused]
+        tickets = [t for t in tickets if t not in refused]
+        pending = [t for t in pending if t not in refused]
+        if not tickets:
+            stop()
+        stuck = [t.name for t in pending if failures[t] >= 3]
         if stuck:
-            report = diagnose('顧問', stuck, check)
-            raise RuntimeError(f'三次驗收未過，已取得顧問建議 {report.name}')
+            stop('、'.join(stuck) + f' 第三次打回，停下由負責人查因，見 {review_of(check).name}')
         if attempt == 3:
-            raise RuntimeError(f'已達返工上限，請核對 {review_of(check).name}')
-        repeated = [t for t in pending if failures[t] == 2]
-        report = diagnose('診斷', repeated, check) if repeated else None
+            stop(f'已達返工上限，請核對 {review_of(check).name}')
+        if refused:
+            check = review_ticket(tickets)
         for ticket in pending:
             with ticket.open('a') as dest:
                 dest.write(f'\n## 第 {attempt} 輪打回，只修本單範圍\n{feedback}\n')
-                if ticket in repeated:
-                    dest.write(f'先讀 Opus 診斷 {report}，核實後修正。\n')
             if route_file(ticket).exists():
                 state = load_route(ticket)
                 state['rejects_sha'] = ticket_seal.digest(ticket)

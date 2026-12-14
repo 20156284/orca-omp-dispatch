@@ -21,7 +21,7 @@ echo "===== X4 施工上機單：阻塞 → 負責人改工單（不寫解除說
 mk X4 工單-1-測試 一般 '`a.txt`'; python3 -B - "$(plan_of X4)/工單-1-測試.md" <<'PY'
 import sys;p=sys.argv[1];t=open(p).read().replace('- 改的文件','- 施工上機：是\n- 改的文件');open(p,'w').write(t)
 PY
-BLOCK='{"review":["阻塞\n開發服 404\n","过\n核對：已改\n依據：{ticket}\n未驗：無\n"],"抽查":"同意"}'
+BLOCK='{"review":["阻塞\n開發服 404\n","过\n- 驗收點 1｜通過｜{ticket}\n"],"抽查":"同意"}'
 go X4 "$BLOCK" | tail -2; p=$(plan_of X4); printf '\n負責人：補一個驗收點。\n' >>"$p/工單-1-測試.md"; echo "-- 改工單後續跑"; go X4 "$PASS"; echo "-- 再續跑"; go X4 "$PASS"
 echo "===== X4b 施工上機單：阻塞 → 寫解除說明，但清單內的 a.txt 被別的單改過 → 續跑"
 mk X4b 工單-1-測試 一般 '`a.txt`'; python3 -B - "$(plan_of X4b)/工單-1-測試.md" <<'PY'

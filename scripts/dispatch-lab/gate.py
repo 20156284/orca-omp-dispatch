@@ -1,4 +1,4 @@
-"""格式閘回歸：每個案例寫一份審查跑 validate。"""
+"""結構檢查回歸：每個案例寫一份審查跑 validate。只看結構，不看用詞。"""
 import subprocess, sys
 from pathlib import Path
 
@@ -10,46 +10,55 @@ repo = work / 'repo'
 ev = work / 'ev(1).png'
 ev.write_text('x')
 ticket = work / '工單-1-測.md'
-ticket.write_text(f'# 測\n- 倉：`{repo}`\n- 改的文件：\n  - `lib/a.dart`\n')
+ticket.write_text(f'# 測\n- 倉：`{repo}`\n- 改的文件：\n  - `lib/a.dart`\n\n## 驗收點\n1. 首頁正常\n'
+                  '2. 深色模式正常（不適用條件：本單沒改主題）\n')
+ok = f'- 驗收點 2｜不適用｜本單沒改主題\n'
 cases = {
-    '基準': f'过\n核對：頁面\n依據：{ticket}\n未驗：無\n',
-    '未驗下一行接結論': f'过\n核對：頁面\n依據：{ticket}\n未驗：無\n結論以上為準\n',
-    '未驗下一行深色模式沒看（應擋）': f'过\n核對：頁面\n依據：{ticket}\n未驗：無\n深色模式沒看\n',
-    '未驗下一行 iPad 待補（應擋）': f'过\n核對：頁面\n依據：{ticket}\n未驗：無\n另外 iPad 待補\n',
-    '證據檔名含半形括號': f'过\n核對：頁面\n依據：{ev}\n未驗：無\n',
-    '路徑後接全形冒號': f'过\n核對：頁面\n依據：{ticket}：已看\n未驗：無\n',
-    '路徑後接半形括號註記': f'过\n核對：頁面\n依據：{ticket}(第 3 行)\n未驗：無\n',
-    '路徑放在半形括號裡': f'过\n核對：頁面\n依據：見回執({ticket})\n未驗：無\n',
-    '依據倉內相對路徑:行號': '过\n核對：頁面\n依據：lib/a.dart:1 已改\n未驗：無\n',
-    '依據只寫命令': '过\n核對：頁面\n依據：`flutter analyze lib` 輸出 No issues\n未驗：無\n',
-    '依據只寫結論（應擋）': '过\n核對：頁面\n依據：看過了沒問題\n未驗：無\n',
-    '欄位寫成列表': f'过\n- 核對：頁面\n- 依據：{ticket}\n- 未驗：無\n',
-    '依據下條列含自檢例外字樣': f'过\n核對：頁面\n依據：\n- {ticket}\n- 自检例外：x\n未驗：無\n',
-    '未驗下一行是分隔線': f'过\n核對：頁面\n依據：{ticket}\n未驗：無\n---\n',
-    '未驗下一行是日期': f'过\n核對：頁面\n依據：{ticket}\n未驗：無\n2026-12-14 20:00\n',
-    '核對寫已補測': f'过\n核對：回執未測項我已補測\n依據：{ticket}\n未驗：無\n',
-    '路徑用「」包住': f'过\n核對：頁面\n依據：「{ticket}」\n未驗：無\n',
-    '核對寫尚未上機（應擋）': f'过\n核對：代碼看過，尚未上機\n依據：{ticket}\n未驗：無\n',
-    '同行寫其餘已驗（應擋）': f'过\n核對：深色模式未測，其餘已驗\n依據：{ticket}\n未驗：無\n',
-    '未驗：無（全部已覆蓋）': f'过\n核對：頁面\n依據：{ticket}\n未驗：無（全部已覆蓋）\n',
-    '未驗：无；': f'过\n核對：頁面\n依據：{ticket}\n未驗：无；\n',
-    '未驗：無（已驗主要路徑，橫屏沒測）（應擋）': f'过\n核對：頁面\n依據：{ticket}\n未驗：無（已驗主要路徑，橫屏沒測）\n',
-    '核對：未測但已補充說明（應擋）': f'过\n核對：深色模式未測但已補充說明\n依據：{ticket}\n未驗：無\n',
-    '核對：未測、待補驗（應擋）': f'过\n核對：深色未測，橫屏待補驗\n依據：{ticket}\n未驗：無\n',
-    '未驗：無（全部驗收點已覆蓋）': f'过\n核對：頁面\n依據：{ticket}\n未驗：無（全部驗收點已覆蓋）\n',
-    '未驗：無（均已上機）': f'过\n核對：頁面\n依據：{ticket}\n未驗：無（均已上機）\n',
-    '核對：前輪未測本輪已逐點補測': f'过\n核對：前輪全部未測，本輪已逐點補測\n依據：{ticket}\n未驗：無\n',
-    '同行兩句：首頁未測已補測；支付未測（應擋）': f'过\n核對：首頁未測，已補測；支付未測\n依據：{ticket}\n未驗：無\n',
-    '核對寫沒驗（應擋）': f'过\n核對：支付流程沒驗\n依據：{ticket}\n未驗：無\n',
-    '核對寫只看了代碼（應擋）': f'过\n核對：只看了代碼\n依據：{ticket}\n未驗：無\n',
-    '收尾寫留待下輪（應擋）': f'过\n核對：頁面\n依據：{ticket}\n未驗：無\n收尾：橫屏留待下輪\n',
-    '逐點行有未驗（應擋）': f'过\n核對：頁面\n依據：{ticket}\n未驗：無\n- 驗收點 1｜通過｜{ticket}\n- 驗收點 2｜未驗｜沒環境\n',
-    '逐點行全通過': f'过\n核對：頁面\n依據：{ticket}\n未驗：無\n- 驗收點 1｜通過｜{ticket}\n- 驗收點 2｜不適用｜本單沒改這頁\n',
-    '依據引用前輪未測原文': f'过\n核對：本輪逐點上機\n依據：{ticket}；前輪寫「深色未測」，本輪已在 {ticket} 補核\n未驗：無\n',
-    '核對裡寫未測（應擋）': f'过\n核對：頁面，深色未測\n依據：{ticket}\n未驗：無\n',
+    '基準': f'过\n- 驗收點 1｜通過｜{ticket}\n{ok}',
+    '用詞寫未測不再擋': f'过\n- 驗收點 1｜通過｜{ticket}\n{ok}說明：深色模式前輪未測，本輪已逐點補測\n',
+    '證據檔名含半形括號': f'过\n- 驗收點 1｜通過｜{ev}\n{ok}',
+    '路徑後接全形冒號': f'过\n- 驗收點 1｜通過｜{ticket}：已看\n{ok}',
+    '路徑後接半形括號註記': f'过\n- 驗收點 1｜通過｜{ticket}(第 3 行)\n{ok}',
+    '路徑用「」包住': f'过\n- 驗收點 1｜通過｜「{ticket}」\n{ok}',
+    '倉內相對路徑:行號': f'过\n- 驗收點 1｜通過｜lib/a.dart:1 已改\n{ok}',
+    '只寫命令': f'过\n- 驗收點 1｜通過｜`flutter analyze lib` 輸出 No issues\n{ok}',
+    '不帶列表符號': f'过\n驗收點 1｜通過｜{ticket}\n驗收點 2｜不適用｜本單沒改主題\n',
+    '首行寫過（繁體）': f'過\n- 驗收點 1｜通過｜{ticket}\n{ok}',
+    '通過只寫結論（應擋）': f'过\n- 驗收點 1｜通過｜看過了沒問題\n{ok}',
+    '證據不存在（應擋）': f'过\n- 驗收點 1｜通過｜{work}/證據/不存在.png\n{ok}',
+    '缺一條（應擋）': f'过\n- 驗收點 1｜通過｜{ticket}\n',
+    '重號（應擋）': f'过\n- 驗收點 1｜通過｜{ticket}\n- 驗收點 1｜通過｜{ticket}\n{ok}',
+    '多出編號（應擋）': f'过\n- 驗收點 1｜通過｜{ticket}\n{ok}- 驗收點 3｜通過｜{ticket}\n',
+    '寫未驗（應擋）': f'过\n- 驗收點 1｜未驗｜沒環境\n{ok}',
+    '沒寫條件的點判不適用（應擋）': f'过\n- 驗收點 1｜不適用｜沒這頁\n{ok}',
+    '沒有逐點行（應擋）': f'过\n核對：頁面\n依據：{ticket}\n未驗：無\n',
+    '首行不在四選一（應擋）': f'通過\n- 驗收點 1｜通過｜{ticket}\n{ok}',
+    '打回不查逐點': '打回\n1. 首頁按鈕錯位\n打回類型：介面\n',
+    '阻塞不查逐點': '阻塞\n開發服 404\n',
 }
+review = ticket.with_name('審查-' + ticket.name)
 for name, text in cases.items():
-    review = ticket.with_name('審查-' + ticket.name)
     review.write_text(text)
     code = subprocess.run([sys.executable, '-B', root.parent / 'ticket-quality.py', 'validate', ticket], cwd=work).returncode
-    print(f'[{name}] 退出碼 {code} → {review.read_text().splitlines()[0][:50]}')
+    print(f'[{name}] 退出碼 {code} → {review.read_text().splitlines()[0][:60]}')
+# 舊單沒有可數的驗收點：只查有逐點行、無未驗、證據存在
+ticket.write_text(f'# 測\n- 倉：`{repo}`\n- 改的文件：\n  - `lib/a.dart`\n')
+for name, text in {'舊單有逐點行': f'过\n- 驗收點 1｜通過｜{ticket}\n',
+                   '舊單兩欄寫未驗（應擋）': f'过\n- 驗收點 1｜通過｜{ticket}\n- 驗收點 2｜未驗\n',
+                   '舊單沒有逐點行（應擋）': f'过\n核對：頁面\n依據：{ticket}\n未驗：無\n'}.items():
+    review.write_text(text)
+    code = subprocess.run([sys.executable, '-B', root.parent / 'ticket-quality.py', 'validate', ticket], cwd=work).returncode
+    print(f'[{name}] 退出碼 {code} → {review.read_text().splitlines()[0][:60]}')
+# 合驗：按工單分節逐張核
+member = work / '工單-2-測.md'
+member.write_text(f'# 測二\n- 倉：`{repo}`\n\n## 驗收點\n1. 列表正常\n')
+ticket.write_text(f'# 測\n- 倉：`{repo}`\n\n## 驗收點\n1. 首頁正常\n')
+merged = work / '合驗-測.md'
+merged.write_text(f'# 合驗\n- 倉：`{repo}`\n\n## {ticket.name}\n- 工单：{ticket}\n\n## {member.name}\n- 工单：{member}\n')
+review = merged.with_name('審查-' + merged.name)
+for name, text in {'合驗兩節齊全': f'过\n## {ticket.name}\n- 驗收點 1｜通過｜{ticket}\n## {member.name}\n- 驗收點 1｜通過｜{member}\n',
+                   '合驗缺一節（應擋）': f'过\n## {ticket.name}\n- 驗收點 1｜通過｜{ticket}\n',
+                   '合驗一節缺證（應擋）': f'过\n## {ticket.name}\n- 驗收點 1｜通過｜{ticket}\n## {member.name}\n- 驗收點 1｜通過｜沒問題\n'}.items():
+    review.write_text(text)
+    code = subprocess.run([sys.executable, '-B', root.parent / 'ticket-quality.py', 'validate', merged], cwd=work).returncode
+    print(f'[{name}] 退出碼 {code} → {review.read_text().splitlines()[0][:60]}')

@@ -120,88 +120,6 @@ def summary(start, outcome):
     (plan / '匯總.md').write_text('\n'.join(lines) + '\n')
 
 
-def swap_dirs(a,b):
-    # Atomic directory exchange on this Mac. No missing live path if a process exits.
-    import ctypes
-    lib = ctypes.CDLL(None, use_errno=True)
-    if sys.platform == 'darwin':
-        code = lib.renamex_np(os.fsencode(a),os.fsencode(b),2)
-    else:
-        code = lib.renameat2(-100,os.fsencode(a),-100,os.fsencode(b),2)
-    if code:
-        err = ctypes.get_errno()
-        raise OSError(err,os.strerror(err))
-
-
-def reload_queue():
-    # All group processes exited before admission. Keep owner, launchd environment and watcher.
-    lock = plan / '.plan.lock'
-    if not (lock/'reload').exists() or (lock/'started').exists() or json.loads((lock/'owner.json').read_text())['pid'] != os.getpid():
-        raise RuntimeError('非純排隊，拒絕切換')
-    old = snapshot_scripts()
-    if old != scripts or any(plan.glob('工單-*.run.log')) or any(plan.glob('回執-*')) or any(plan.glob('審查-*')):
-        raise RuntimeError('已有工單紀錄，不自動重派')
-    attempts = int(os.getenv('OMP_QUEUE_RELOADS','0'))
-    def stay(reason):
-        print('換版未完成，沿用原驗證版本：',reason,flush=True)
-        (lock/'started').touch()
-        (lock/'reload').unlink()
-        os.execv(sys.executable,[sys.executable,'-B',str(old/'plan-dispatch.py'),'--run-locked',str(plan)])
-    if attempts >= 3:
-        stay('共用版本持續變動')
-    stage = plan / ('.queue-' + uuid.uuid4().hex)
-    stage.mkdir(mode=0o700)
-    saved = Path.home()/'.omp/backup/queue-updates'/uuid.uuid4().hex
-    saved.mkdir(parents=True,mode=0o700)
-    routes = list(plan.glob('.路由-工單-*.json'))
-    manifest = plan/'腳本版本.json'
-    try:
-        for f in routes:
-            state=json.loads(f.read_text())
-            if state.get('rejects') or state.get('upgraded') or state.get('rejects_sha'):
-                raise RuntimeError('已有返工或升級狀態，禁止重設')
-        try:
-            for n in SNAPSHOT:
-                shutil.copy2(shared/n,stage/n)
-            versions={n:hashlib.sha256((stage/n).read_bytes()).hexdigest() for n in SNAPSHOT}
-            if any(hashlib.sha256((shared/n).read_bytes()).hexdigest()!=v for n,v in versions.items()):
-                raise ValueError('版本複製期間改變')
-            for n in SNAPSHOT:
-                if n.endswith('.py'):
-                    compile((stage/n).read_bytes(),n,'exec')
-            subprocess.run(['/bin/bash','-n',stage/'ticket-run.sh'],check=True)
-            json.loads((stage/'routing.json').read_text())
-        except (SyntaxError,ValueError,OSError,subprocess.CalledProcessError) as error:
-            shutil.rmtree(stage)
-            stay(error)
-        # 新版拒絕不合規工單時不繞過預檢。
-        subprocess.run([sys.executable,'-B',stage/'plan-dispatch.py','--check',plan],check=True)
-        shutil.copy2(manifest,saved/manifest.name)
-        shutil.copytree(old,saved/old.name)
-        for f in routes:
-            shutil.copy2(f,saved/f.name)
-        swap_dirs(old,stage)
-        try:
-            for f in routes:
-                f.unlink()
-            manifest.write_text(json.dumps(versions,indent=1))
-            with versions_log.open('a') as out:
-                print(json.dumps(dict(plan=str(plan),at=time.time(),versions=versions,queue_reload=True),ensure_ascii=False),file=out)
-        except Exception:
-            swap_dirs(old,stage)
-            for f in [manifest,*routes]:
-                shutil.copy2(saved/f.name,f)
-            raise
-        shutil.rmtree(stage)
-        (lock/'reload').unlink()
-        print('純排隊已換新版，重新派工，備份',saved,flush=True)
-        os.environ['OMP_QUEUE_RELOADS']=str(attempts+1)
-        os.execv(sys.executable,[sys.executable,'-B',str(old/'plan-dispatch.py'),'--run-locked',str(plan)])
-    finally:
-        if stage.exists():
-            shutil.rmtree(stage)
-
-
 def process(waves):
     start = time.time()
     destination = plan
@@ -211,8 +129,6 @@ def process(waves):
             with ThreadPoolExecutor(max_workers=len(groups)) as pool:
                 jobs = [pool.submit(group, wave, repo, batch, False) for repo, batch in groups.items()]
                 results = [job.result() for job in jobs]
-            if results and all(code == 75 for code in results):
-                reload_queue()
             if any(results):
                 raise RuntimeError(f'第 {wave} 波未通過，後續波次暫停')
         if set(plan.glob('工單-*.md')) != set(tickets):

@@ -15,7 +15,7 @@ plan_of() { echo "$HOME/project/T/_tickets/需求-$1"; }
 # mk <需求> <單名> <分級> <清單行…>（清單行原樣寫入，預設一行 `a.txt`）
 mk() { local plan=$(plan_of "$1") name=$2 tier=$3; shift 3
   mkdir -p "$plan/.plan.lock" && touch "$plan/.plan.lock/flow-v2"
-  { printf '# 測試單\n- 倉：`%s`\n- 分級：%s\n- 改的文件：\n' "$REPO" "$tier"; for l in "$@"; do printf '  - %s\n' "$l"; done; printf '\n## 原始需求\n照清單修改\n'; } >"$plan/$name.md"; }
+  { printf '# 測試單\n- 倉：`%s`\n- 分級：%s\n- 改的文件：\n' "$REPO" "$tier"; for l in "$@"; do printf '  - %s\n' "$l"; done; printf '\n## 原始需求\n照清單修改\n\n## 驗收點\n1. 清單內檔案照需求改好\n'; } >"$plan/$name.md"; }
 sealed() { (cd $ROOT/scripts && python3 -B -c "import ticket_seal,sys;print(ticket_seal.sealed(sys.argv[1]))" "$1"); }
 # go <需求> <控制JSON>：把未封存的單交給 plan-group
 go() { local plan=$(plan_of "$1"); export STUB_CTL=$plan/ctl.json STUB_LOG=$plan/calls.log

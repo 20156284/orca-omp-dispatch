@@ -1,5 +1,5 @@
 . "$(dirname "$0")/lib.sh"
-BLOCK='{"review":["阻塞\n開發服 404\n","过\n核對：已改\n依據：{ticket}\n未驗：無\n"],"抽查":"同意","複核":"同意"}'
+BLOCK='{"review":["阻塞\n開發服 404\n","过\n- 驗收點 1｜通過｜{ticket}\n"],"抽查":"同意","複核":"同意"}'
 PASS='{"抽查":"同意","複核":"同意"}'
 echo "===== G 一般單（清單可解析）：阻塞"; mk G 工單-1-測試 一般 '`a.txt`'; go G "$BLOCK"; p=$(plan_of G)
 echo "-- G1 原樣續跑"; go G "$PASS"

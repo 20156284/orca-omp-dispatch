@@ -193,6 +193,7 @@ def seal(ticket, check, paths):
                  route_sha=digest(route_file(ticket)), extra_sha=digest(extra_file(ticket)),
                  files={p: digest(p) for p in sorted(paths)})
     seal_file(ticket).write_text(json.dumps(state, ensure_ascii=False, sort_keys=True))
+    dispatch_usage.event(ticket, '封存', check=Path(check).name, session=row['session'])
 
 
 def load(ticket):
