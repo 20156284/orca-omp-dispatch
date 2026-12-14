@@ -13,6 +13,7 @@ import sys
 import time
 import uuid
 
+import dispatch_usage
 import ticket_seal
 
 scripts = Path(__file__).resolve().parent
@@ -123,6 +124,10 @@ def summary(start, outcome):
 def process(waves):
     start = time.time()
     destination = plan
+    count = sum(len(batch) for groups in waves.values() for batch in groups.values())
+    # 先等事項開好，各倉施工程序才找得到它
+    if started := dispatch_usage.note(plan, f'開始派工：{count} 張工單，進度逐條寫在這裡', status='in-progress', create=True):
+        started.result()
     try:
         for wave in sorted(waves):
             groups = waves[wave]
@@ -156,6 +161,7 @@ def process(waves):
         print('回報未送達，結果保留在匯總.md', flush=True)
     else:
         subprocess.run([sys.executable,shared/'plan-watch.py','paused' if outcome.startswith('暫停') else 'finish'])
+    dispatch_usage.note(destination, outcome, status='done' if outcome == '全部工單通過' else 'waiting')
 
 
 def release_plan_lock(lock):

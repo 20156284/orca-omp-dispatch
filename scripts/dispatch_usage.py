@@ -34,13 +34,14 @@ def orca(*args):
 
 
 unmatched=set()
+last={}
 # 留言按節點先後逐條送；程序結束前會等它送完。orca 一次失敗就不再送，免得逐條逾時拖慢收尾
 notes=ThreadPoolExecutor(max_workers=1)
 muted=[]
 
 
-def item_of(plan):
-    """原對話裡提到這個需求目錄名的未結事項編號，記在需求目錄 .orca-事項；找不到回 None，本程序不再查。"""
+def item_of(plan,create=False):
+    """這個需求的 Orca 事項編號，記在需求目錄 .orca-事項；原對話沒有提到它的事項時，create 才新開一個「派工進度」事項。"""
     plan=Path(plan)
     mark=plan/'.orca-事項'
     if mark.is_file():
@@ -54,6 +55,11 @@ def item_of(plan):
     rows=listed.get('items')
     found=next((str(i['number']) for i in rows if isinstance(i,dict) and isinstance(i.get('number'),int)
                 and plan.name in json.dumps(i,ensure_ascii=False)),None) if isinstance(rows,list) else None
+    if not found and create:
+        item=(orca('bot','item','add','--title','派工進度 · '+plan.name,'--status','in-progress',
+                   '--description',f'需求目錄：{plan}\n派工腳本自動更新：每次狀態變化留一條，結束時改狀態。') or {}).get('item')
+        # 「自動」標記腳本自己開的事項，只有這種才改狀態；沿用 Bot 的事項只留言
+        found=f"{item['number']} 自動" if isinstance(item,dict) and isinstance(item.get('number'),int) else None
     if found:
         mark.write_text(found)
     else:
@@ -61,18 +67,25 @@ def item_of(plan):
     return found
 
 
-def note(plan,text):
-    """把進度寫進原需求的 Orca 事項，不喚醒 Bot；交給背景線程送，不拖住派工和鎖；沒有對應事項就只留在 plan.run.log。"""
-    if not os.environ.get('ORCA_AGENT_SESSION_ID'):
-        return
+def note(plan,text,status=None,create=False):
+    """把進度寫進這個需求的 Orca 事項，不喚醒 Bot；同一句不重複寫。交給背景線程送，不拖住派工和鎖。
+    status 給 in-progress、waiting 或 done 時順帶改事項狀態。"""
+    if not os.environ.get('ORCA_AGENT_SESSION_ID') or (status is None and last.get(str(plan))==text):
+        return None
+    last[str(plan)]=text
     def send():
         try:
-            number=None if muted else item_of(plan)
-            if number and orca('bot','item','comment',number,'--text',text) is None:
+            found=None if muted else item_of(plan,create)
+            if not found:
+                return
+            number,*owned=found.split()
+            if orca('bot','item','comment',number,'--text',text) is None:
                 muted.append(plan)
+            elif status and owned:
+                orca('bot','item','set',number,'--status',status,*(('--note',text) if status=='waiting' else ()))
         except Exception:
             muted.append(plan)
-    notes.submit(send)
+    return notes.submit(send)
 
 
 def last_activity(plan,names):

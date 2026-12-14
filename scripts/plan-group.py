@@ -170,7 +170,7 @@ def phase(exclusive, lane=''):
             since = time.monotonic()
             while (owner := waiting('.intent')):
                 if time.monotonic() - since > 300:
-                    log('施工讓路，等驗收：' + owner)
+                    progress('施工讓路，等別的需求驗收完：' + Path(owner).name)
                     since = time.monotonic()
                 time.sleep(5)
             fcntl.flock(handle, fcntl.LOCK_SH)
@@ -234,7 +234,7 @@ def reusable(ticket, paths):
 
 def write_one(ticket, paths):
     checkpoint(ticket).unlink(missing_ok=True)
-    log('施工 ' + ticket.name)
+    progress('施工 ' + ticket.name)
     if run(ticket, '--write-only', paths) != '写完':
         raise RuntimeError(f'{ticket.name} 施工未完成')
     state = fingerprint(ticket, paths)
@@ -580,7 +580,7 @@ def execute():
                     print(f'  依序施工 {owners[key(path)]} → {ticket.name} 共用 {path}')
                 owners[key(path)] = ticket.name
         return
-    log("等待檔案預約，工單 " + "、".join(t.name for t in tickets))
+    progress("排隊：等同倉同檔的單做完，工單 " + "、".join(t.name for t in tickets))
     with reservation(scopes):
         paths = [key(path) for group in scopes.values() for path in group]
         if len(tickets)>1 and all(scopes.values()) and len(paths)==len(set(paths)):
@@ -682,7 +682,7 @@ def verify(tickets,scopes,device,written=False,early=False):
             write_batch(pending, scopes)
         for ticket in tickets:
             reassess(ticket, scopes[ticket])
-        log("等待分批驗收" if early else "等待獨佔驗收或上機")
+        progress("排隊：等前一批驗收" if early else "排隊：等模擬器或獨佔驗收")
         simulators = ios_lane(tickets)
         lane = '' if simulators is None else '.ios'
         with (locks / (identity + '.review' + lane)).open('a+b') as gate, phase(not early, lane), ExitStack() as held:
@@ -754,7 +754,7 @@ def verify(tickets,scopes,device,written=False,early=False):
                 if verification(ticket):
                     state['rejects_sha'] = ticket_seal.digest(ticket)
                 save_route(ticket, state)
-            log(f'打回 {ticket.name}，類型：{kind}{"" if written_type else "（審查沒寫，當介面）"}')
+            progress(f'打回 {ticket.name}，類型：{kind}{"" if written_type else "（審查沒寫，當介面）"}')
         refused = [t for t in pending if verification(t)]
         halted += [f'{t.name} 驗證單被打回，不自動重驗；請另開修復單，見 {review_of(check).name}' for t in refused]
         tickets = [t for t in tickets if t not in refused]

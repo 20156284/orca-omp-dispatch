@@ -19,7 +19,13 @@ def save(file,state):
 def stop(file,state):
     state['done']=True
     save(file,state)
-    call('automations','edit',state['id'],'--disabled')
+    # 需求結束就刪掉巡查；在自己的 precheck 裡刪不掉時退回停用
+    for action in (('remove',state['id']),('edit',state['id'],'--disabled')):
+        try:
+            call('automations',*action)
+            break
+        except (RuntimeError,OSError,subprocess.SubprocessError):
+            continue
     file.unlink(missing_ok=True)
 
 def check(file):
@@ -59,8 +65,8 @@ def check(file):
 
 KEEP=('HOME','PATH','USER','LOGNAME','SHELL','LANG','TMPDIR','TERM')
 def job_env(env):
-    # 只帶派工要用的變數；git 授權一律不帶過去
-    picked={k:v for k,v in env.items() if isinstance(v,str) and (k in KEEP or k.startswith(('LC_','ORCA_','OMP_')))}
+    # 只帶派工要用的變數；git 授權一律不帶過去；Orca 退出時按 ORCA_PROVIDER_TREE 掃殺孤兒進程，不帶
+    picked={k:v for k,v in env.items() if isinstance(v,str) and k!='ORCA_PROVIDER_TREE' and (k in KEEP or k.startswith(('LC_','ORCA_','OMP_')))}
     picked.update(WILL_GIT_GRANT='none',PYTHONDONTWRITEBYTECODE='1')
     return picked
 
@@ -76,7 +82,7 @@ def purge():
             plist.unlink(missing_ok=True)
 
 def start_detached(plan,env,log):
-    """交給 launchd 跑，不掛在 Orca 或發起對話的進程樹下：Orca 退出、對話被回收都殺不到。"""
+    """交給 launchd 跑，對話被回收殺不到；從 Orca 起的任務仍算在 Orca 名下，Orca 退出會被移除，由巡查續跑。"""
     jobs.mkdir(exist_ok=True,parents=True,mode=0o700)
     purge()
     label='omp.plan.'+uuid.uuid4().hex[:12]
@@ -98,6 +104,14 @@ def submit(plan):
     if env.get('ORCA_AGENT_SESSION_ID'):
         chats=call('bot','chats')
         owner=next(c['id'] for c in chats['chats'] if c.get('self'))
+        # 一個需求只留一個巡查：續跑前關掉上一輪的，免得它盯著已退出的舊程序反覆喚醒總監
+        for old in base.glob('*'):
+            try:
+                x=json.loads(old.read_text())
+            except (OSError,ValueError):
+                continue
+            if x.get('plan')==str(plan) and not x.get('done'):
+                stop(old,x)
         try:
             subprocess.run([sys.executable,'-B',str(Path.home()/'.omp/agent/scripts/item-watch.py'),
                             'ensure',owner,chats['bot']],timeout=20,check=True)
@@ -109,7 +123,7 @@ def submit(plan):
         command='python3 "$HOME/.omp/agent/scripts/plan-watch.py" check '+key
         prompt=f'巡查異常 {key}。只讀 ~/.omp/run/plan-patrol/{key} 取得需求路徑與排程 id。檔案不存在或 done 時不動作。核對派工程序、鎖、回執、審查與歸檔，確認非使用者取消。若已完成，接續授權收尾；若有活躍工人不重派。僅在確認全組已退出且安全時續跑原批准需求，否則回報阻塞。不得繞過批准、刪除活躍鎖或重複發版。若狀態有 paused，唯讀查證環境及原事項，明確取消、等人、另有巡查或已完成則停本排程。仍阻塞保留排程。首次阻塞、原因變化、恢復、續跑及完成時，立即向用戶在原對話送可見進度。持續阻塞每小時合併一次，列出事項號、錯誤與時間、已驗、未驗、正在做什麼、下一次檢查。若在 Home 處理群組事項，先核對本人原群組 chat ID，按 orca-report.sh 的做法，用 orca automations create --once --by 指定一分鐘後 --runs-in chat:原群組席位ID，僅發一條合併回報。已在群內直接回答，禁止再次轉送。無法送達改在 Home 回覆。不得只寫事項或用 NO_REPLY 隱藏阻塞。已恢復按技能補解除阻塞證據，核對未驗項與一次性紀錄再只續驗。禁止重派有爭議、三退、需改工單或已有排程接手的項目。確認已接手才停本次巡查。'
         item=call('automations','create','--name','巡查 · '+plan.name[:55]+' · '+key[:6],
-                  '--bot',chats['bot'],'--runs-in','chat:'+owner,'--trigger','*/15 * * * *',
+                  '--bot',chats['bot'],'--runs-in','chat:'+owner,'--trigger','*/10 * * * *',
                   '--precheck',command,'--prompt',prompt)['automation']
         state=dict(id=item['id'],plan=str(plan),start=time.time(),pid=0,bot=chats['bot'])
         save(file,state)

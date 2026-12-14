@@ -3,6 +3,8 @@
 # 用法：ticket-run.sh [--sync] [--write-only|--review-only] <工单.md 绝对路径>
 #   --sync 前台跑完、不送汇报，打印审查结论第一行（plan-run.sh 用）；--write-only 只写代码不上机不审查；--review-only 不派工人只审查
 set -u
+# Orca 退出时按 ORCA_PROVIDER_TREE 扫杀孤儿进程，清掉才能让后台工人活过 Orca 退出
+[ -z "${ORCA_PROVIDER_TREE-}" ] || exec env -u ORCA_PROVIDER_TREE bash "$0" "$@"
 sync= write_only= review_only= single_review=
 stage="$(cd "$(dirname "$0")" && pwd)/omp-stage.py"
 quality="$(dirname "$stage")/ticket-quality.py"
