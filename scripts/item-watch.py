@@ -74,20 +74,17 @@ def check(p):
     if not rows:
         s.update(due=[],pending={})
         if now-s.setdefault('emptySince',now)>=900:
-            # 沒有待驗事項就刪掉巡查，下次派工 ensure 會重建；刪不掉退回停用
-            for action in (('remove',s['id']),('edit',s['id'],'--disabled')):
-                try:
-                    cli('automations',*action)
-                    break
-                except (RuntimeError,OSError,subprocess.SubprocessError,ValueError):
-                    continue
+            # 没有待验事项就删掉巡查，下次派工 ensure 按名字重建；在自己的 precheck 里删常会逾时但其实删掉了，不管成败都标成已关
+            try:
+                cli('automations','remove',s['id'])
+            except (RuntimeError,OSError,subprocess.SubprocessError,ValueError):
+                pass
             s['on']=False
         save(p,s)
         return 1
     s.pop('emptySince',None)
-    # Keep unacknowledged deliveries readable until the item changes.
+    # 叫醒过、事项还没动（版本没变）的留在 due 里，Bot 晚几轮才轮到也读得到
     pending=s.setdefault('pending',{})
-    ready=[]
     wake=False
     for item in rows:
         key=str(item['number'])
@@ -105,9 +102,9 @@ def check(p):
             steps=(10800,21600,43200) if item['status']=='waiting' else (840,1740,3540,10800,21600,43200)
             entry['next']=now+steps[min(len(steps)-1,entry['attempts'])]
             entry['attempts']+=1
+            entry['dueVersion']=item['version']
         pending[key]=entry
-        ready.append(item['number'])
-    s['due']=ready
+    s['due']=[i['number'] for i in rows if pending.get(str(i['number']),{}).get('dueVersion')==i['version']]
     s['pending']={str(i['number']):pending[str(i['number'])] for i in rows if str(i['number']) in pending}
     save(p,s)
     return 0 if wake else 1

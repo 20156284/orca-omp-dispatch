@@ -101,6 +101,7 @@ def last_activity(plan,names):
                     row=json.loads(line)
                 except ValueError:
                     continue
-                if row.get('plan')==plan and row.get('ticket') in names and row.get('event')!='封存':
+                # 封存、开工前不算一步工作结束，不能拿来切排队秒数
+                if row.get('plan')==plan and row.get('ticket') in names and row.get('event') not in ('封存','開工前'):
                     found=max(found or 0,row.get('at',0))
     return found

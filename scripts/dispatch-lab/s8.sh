@@ -30,7 +30,7 @@ printf ' j 沒寫分級：'; mk Z1j 工單-1-測試 一般 '`a.txt`'; python3 -B
 import sys;p=sys.argv[1];t=open(p).read().replace('- 分級：一般\n','');open(p,'w').write(t)
 PY
 one Z1j
-printf ' k 舊需求（已有 plan.run.log）的單沒分級、清單也寫不清楚：'; mk Z1k 工單-1-測試 一般; python3 -B - "$(plan_of Z1k)/工單-1-測試.md" <<'PY'
+printf ' k 舊需求（已有 plan.run.log）的單沒分級、清單也寫不清楚（應拒派）：'; mk Z1k 工單-1-測試 一般; python3 -B - "$(plan_of Z1k)/工單-1-測試.md" <<'PY'
 import sys;p=sys.argv[1];t=open(p).read().replace('- 分級：一般\n','');open(p,'w').write(t)
 PY
 python3 -B -c "import json,sys,os;open(os.path.expanduser('~/.omp/agent/dispatch-usage.jsonl'),'a').write(json.dumps({'plan':os.path.realpath(sys.argv[1]),'ticket':'工單-1-測試','stage':'施工','session':'old','model':'m','level':'','tokens':None,'calls':0,'retry':False,'status':0})+'\n')" "$(plan_of Z1k)"; echo x >"$REPO/a.txt"; one Z1k

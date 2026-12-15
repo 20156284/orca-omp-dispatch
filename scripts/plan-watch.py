@@ -1,9 +1,7 @@
 """Orca-owned scheduled precheck, tied to the originating Bot chat."""
 from pathlib import Path
-import json,os,plistlib,subprocess,sys,time,uuid,shlex
+import json,os,subprocess,sys,time,uuid,re
 base=Path.home()/'.omp/run/plan-patrol'
-jobs=Path.home()/'.omp/run/plan-jobs'
-domain=f'gui/{os.getuid()}'
 cli=os.getenv('ORCA_CLI_COMMAND') or 'orca'
 def call(*args):
     data=json.loads(subprocess.check_output([cli,*args,'--json'],timeout=25))
@@ -19,14 +17,57 @@ def save(file,state):
 def stop(file,state):
     state['done']=True
     save(file,state)
-    # 需求結束就刪掉巡查；在自己的 precheck 裡刪不掉時退回停用
-    for action in (('remove',state['id']),('edit',state['id'],'--disabled')):
+    # 需求结束就删巡查，不留停用条目；在自己的 precheck 里删常逾时但其实已删，列表里没有就算删掉；真删不掉留着状态档下次再删
+    try:
+        call('automations','remove',state['id'])
+    except (RuntimeError,OSError,subprocess.SubprocessError):
         try:
-            call('automations',*action)
-            break
-        except (RuntimeError,OSError,subprocess.SubprocessError):
-            continue
+            if any(a['id']==state['id'] for a in call('automations','list')['automations']):
+                return
+        except (RuntimeError,OSError,subprocess.SubprocessError,KeyError):
+            return
     file.unlink(missing_ok=True)
+
+# 只认跨需求的等待，按日志消息开头比；同组等兄弟单施工完再验靠 100 分钟无日志兜底
+WAITING=re.compile(r'排隊：等(?:檔案|同倉同檔)|施工讓路|施工等同倉驗收退場|等待檔案預約|有舊工單或範圍不明')
+WAVE=re.compile(r' (/\S+) 第 \d+ 波 (.*)$')
+STALL_HINT='狀態有 stall 時：派工程序還在跑但卡住了，stall 寫了卡多久和最後一行（「等檔案 X ← 需求」即在等誰）。查清那個需求在做什麼、預計何時輪到，立即在原對話向用戶報一次；不重派、不刪鎖、不停派工。'
+
+def stamp_of(line,now):
+    """日志行的时间；只有时分秒的按当天，晚于现在就是昨天。"""
+    found=re.match(r'(\d{4}-\d\d-\d\d )?(\d\d:\d\d:\d\d)',line)
+    if not found:
+        return None
+    at=time.mktime(time.strptime((found[1] or time.strftime('%Y-%m-%d ',time.localtime(now)))+found[2],'%Y-%m-%d %H:%M:%S'))
+    return at-86400 if at>now else at
+
+def stalled(x,now):
+    """进程活着却不前进：任一仓连续排队满 30 分钟，或 100 分钟（长过施工上限 90 分）没有新日志。回说明，没卡住回 None。"""
+    log=Path(x['plan'])/'plan.run.log'
+    try:
+        lines=[l for l in log.read_text().splitlines() if WAVE.search(l)]
+        quiet=now-log.stat().st_mtime
+    except OSError:
+        return None
+    # 多仓需求按仓分开看；换版重启、巡查这类非波次行不打断，从第一次排队算起
+    repos={}
+    for line in lines:
+        repos.setdefault(WAVE.search(line)[1],[]).append(line)
+    for group in repos.values():
+        # 这一轮派工没再动过的仓（上一轮留下的排队行）不算
+        if (stamp_of(group[-1],now) or 0)<x.get('start',0)-60:
+            continue
+        since=now
+        for line in reversed(group):
+            at=stamp_of(line,now)
+            if not WAITING.match(WAVE.search(line)[2]) or at is None:
+                break
+            since=at
+        if now-since>=1800:
+            return f'連續排隊 {int((now-since)//60)} 分，最後一行：{group[-1]}'
+    if quiet>=6000:
+        return f'{int(quiet//60)} 分鐘沒有新進度，最後一行：{lines[-1] if lines else ""}'
+    return None
 
 def check(file):
     if not file.exists():
@@ -39,7 +80,16 @@ def check(file):
         return 1
     proc=subprocess.run(['/bin/ps','-p',str(x['pid']),'-o','command='],capture_output=True,text=True)
     if proc.returncode==0 and '--run-locked' in proc.stdout and x['plan'] in proc.stdout:
-        return 1
+        now=time.time()
+        why=stalled(x,now)
+        if not why and x.pop('stall',None):
+            save(file,x)
+        if not why or now<x.get('stallAfter',0):
+            return 1
+        # 卡住就叫醒总监报给用户，半小时最多一次
+        x.update(stall=why,stallAfter=now+1740)
+        save(file,x)
+        return 0
     if not proc.returncode in (0,1):
         return 1
     x['alerted']=True
@@ -47,40 +97,15 @@ def check(file):
     save(file,x)
     return 0
 
-KEEP=('HOME','PATH','USER','LOGNAME','SHELL','LANG','TMPDIR','TERM')
-def job_env(env):
+KEEP=('HOME','PATH','USER','LOGNAME','SHELL','LANG','TERM')
+def job_env(env,plan):
     # 只帶派工要用的變數；git 授權一律不帶過去；Orca 退出時按 ORCA_PROVIDER_TREE 掃殺孤兒進程，不帶
+    # 临时文件固定落在需求所属工作区的 var/，不沿用调用方（可能是别的仓）的 TMPDIR
+    tmp=plan.parent.parent/'var'
+    tmp.mkdir(exist_ok=True)
     picked={k:v for k,v in env.items() if isinstance(v,str) and k!='ORCA_PROVIDER_TREE' and (k in KEEP or k.startswith(('LC_','ORCA_','OMP_')))}
-    picked.update(WILL_GIT_GRANT='none',PYTHONDONTWRITEBYTECODE='1')
+    picked.update(WILL_GIT_GRANT='none',PYTHONDONTWRITEBYTECODE='1',TMPDIR=str(tmp))
     return picked
-
-def purge():
-    # 跑完的 launchd 任務留著沒用，下次派工順手清掉；10 分鐘內建的不碰，免得誤清別人剛啟動的
-    for plist in jobs.glob('*.plist'):
-        if time.time()-plist.stat().st_mtime<600:
-            continue
-        label=plist.stem
-        state=subprocess.run(['launchctl','print',f'{domain}/{label}'],capture_output=True,text=True)
-        if state.returncode or 'state = running' not in state.stdout:
-            subprocess.run(['launchctl','bootout',f'{domain}/{label}'],capture_output=True)
-            plist.unlink(missing_ok=True)
-
-def start_detached(plan,env,log):
-    """交給 launchd 跑，對話被回收殺不到；從 Orca 起的任務仍算在 Orca 名下，Orca 退出會被移除，由巡查續跑。"""
-    jobs.mkdir(exist_ok=True,parents=True,mode=0o700)
-    purge()
-    label='omp.plan.'+uuid.uuid4().hex[:12]
-    plist=jobs/(label+'.plist')
-    with os.fdopen(os.open(plist,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600),'wb') as out:
-        plistlib.dump(dict(Label=label,RunAtLoad=True,KeepAlive=False,AbandonProcessGroup=True,
-            ProgramArguments=[sys.executable,'-B',str(Path(__file__).with_name('plan-dispatch.py')),'--run-locked',str(plan)],
-            EnvironmentVariables=job_env(env),
-            WorkingDirectory=str(plan),StandardOutPath=str(log),StandardErrorPath=str(log)),out)
-    done=subprocess.run(['launchctl','bootstrap',domain,str(plist)],capture_output=True,text=True)
-    if done.returncode:
-        plist.unlink(missing_ok=True)
-        return None
-    return label
 
 def submit(plan):
     env=os.environ.copy()
@@ -94,7 +119,7 @@ def submit(plan):
                 x=json.loads(old.read_text())
             except (OSError,ValueError):
                 continue
-            if x.get('plan')==str(plan) and not x.get('done'):
+            if x.get('plan')==str(plan):
                 stop(old,x)
         try:
             subprocess.run([sys.executable,'-B',str(Path.home()/'.omp/agent/scripts/item-watch.py'),
@@ -108,23 +133,19 @@ def submit(plan):
         prompt=f'巡查異常 {key}。只讀 ~/.omp/run/plan-patrol/{key} 取得需求路徑與排程 id。檔案不存在或 done 時不動作。核對派工程序、鎖、回執、審查與歸檔，確認非使用者取消。若已完成，接續授權收尾；若有活躍工人不重派。僅在確認全組已退出且安全時續跑原批准需求，否則回報阻塞。不得繞過批准、刪除活躍鎖或重複發版。若狀態有 paused，唯讀查證環境及原事項，明確取消、等人、另有巡查或已完成則停本排程。仍阻塞保留排程。首次阻塞、原因變化、恢復、續跑及完成時，立即向用戶在原對話送可見進度。持續阻塞每小時合併一次，列出事項號、錯誤與時間、已驗、未驗、正在做什麼、下一次檢查。若在 Home 處理群組事項，先核對本人原群組 chat ID，按 orca-report.sh 的做法，用 orca automations create --once --by 指定一分鐘後 --runs-in chat:原群組席位ID，僅發一條合併回報。已在群內直接回答，禁止再次轉送。無法送達改在 Home 回覆。不得只寫事項或用 NO_REPLY 隱藏阻塞。已恢復按技能補解除阻塞證據，核對未驗項與一次性紀錄再只續驗。禁止重派有爭議、三退、需改工單或已有排程接手的項目。確認已接手才停本次巡查。'
         item=call('automations','create','--name','巡查 · '+plan.name[:55]+' · '+key[:6],
                   '--bot',chats['bot'],'--runs-in','chat:'+owner,'--trigger','*/10 * * * *',
-                  '--precheck',command,'--prompt',prompt)['automation']
+                  '--precheck',command,'--prompt',prompt+STALL_HINT)['automation']
         state=dict(id=item['id'],plan=str(plan),start=time.time(),pid=0,bot=chats['bot'])
         save(file,state)
         env['OMP_ORCA_PATROL']=key
     else:
         env.pop('OMP_ORCA_PATROL',None)
     try:
-        log=plan/'plan.run.log'
-        with log.open('a') as out:
+        with (plan/'plan.run.log').open('a') as out:
             print('Orca 巡查 '+state['id'] if state else '終端啟動，無 Orca 原對話巡查',file=out,flush=True)
-            label=start_detached(plan,env,log)
-            if label:
-                print('派工由 launchd 啟動 '+label,file=out,flush=True)
-            else:
-                print('launchd 啟動失敗，改為一般背景程序',file=out,flush=True)
-                subprocess.Popen([sys.executable,'-B',Path(__file__).with_name('plan-dispatch.py'),'--run-locked',plan],
-                      stdin=subprocess.DEVNULL,stdout=out,stderr=out,env=job_env(env),start_new_session=True)
+            # 脱离对话的独立会话跑；不带 ORCA_PROVIDER_TREE，Orca 退出不会扫杀；真被杀由巡查续跑
+            child=subprocess.Popen([sys.executable,'-B',Path(__file__).with_name('plan-dispatch.py'),'--run-locked',plan],
+                  stdin=subprocess.DEVNULL,stdout=out,stderr=out,env=job_env(env,plan),cwd=plan,start_new_session=True)
+            print('派工以背景程序啟動 '+str(child.pid),file=out,flush=True)
     except Exception:
         if state:stop(file,state)
         raise

@@ -31,7 +31,7 @@ Orca × OMP 多專案並行派工腳本：把一個改代碼的需求拆成工�
 
 ## 安裝與接入
 
-這是 Orca 生態的第三方派工框架。Orca 負責 Bot 和排程，OMP 跑模型，本專案負責派工、驗收與封存。在 macOS 上透過 launchd 執行背景派工。安裝器不下載模型、不安裝其他外掛、不會重設帳號。請使用一般使用者帳號，勿用 sudo。
+這是 Orca 生態的第三方派工框架。Orca 負責 Bot 和排程，OMP 跑模型，本專案負責派工、驗收與封存。派工以脫離對話的背景程序執行。安裝器不下載模型、不安裝其他外掛、不會重設帳號。請使用一般使用者帳號，勿用 sudo。
 
 先備妥 Python 3.10 以上、Git、Bash、jq、OMP 和 Orca CLI。用 `omp config get modelRoles --json` 核對已設定 task、taskHigh、plan、slow、advisor。不同機器需自行設定倉庫、技術棧 Skills、測試裝置及模型權限。本專案不附私人 Bot、帳號或專案設定。
 

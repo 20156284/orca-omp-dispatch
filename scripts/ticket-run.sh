@@ -48,7 +48,7 @@ skills=()
 for s in "$sets/$stack"/*/; do skills+=(--skill "$s"); done
 ws=${repo#"$HOME"/project/}
 style=$HOME/project/${ws%%/*}/swift-app-skills
-# 改代码前必读的 skill，由 hook 按 TICKET_SKILLS 拦
+# 改代码前必读的 skill，will-hooks 的 ticket-guard 按 TICKET_SKILLS 拦
 case $stack in
   vue) must=vue-best-practices ;;
   react) must=vercel-react-best-practices ;;
@@ -66,7 +66,7 @@ if [ "$stack" = flutter ] && [ -f "$pool" ] && [ -z "$write_only" ]; then
   pkg=$(sed -nE 's/^applicationId=(.+)$/\1/p' "$repo/android/key.properties" 2>/dev/null | head -1)
   [ -n "$pkg" ] || pkg=$(grep -hsE '^[[:space:]]*applicationId[[:space:]=]+"' "$repo"/android/app/build.gradle* | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
 fi
-# 工单写「- 装置：iPhone Safari」：H5 只在 iPhone 模拟器的 Safari 验，不领安卓
+# 工单写「- 装置：iPhone Safari」：H5 只在 iPhone 模拟器的 Safari 验（Will哥 定），不领安卓
 safari=
 grep -qE '^- (裝置|装置)：iPhone Safari' "$ticket" && safari=1 pkg=
 udid=$(grep -m1 -oE '[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}' "$ticket")
@@ -79,7 +79,7 @@ rules="- 工具查詢先限文件、行數和欄位，大輸出存檔後只讀�
 - 投票、签到、抽奖、发消息、评论、付款、上传这类做一次就留痕的操作：做之前先读 ${dir}/操作紀錄.md，同一验收点已记录做过的不再做，只唯读核对远端结果；做了立刻追加一行「时间 · ${base} · 验收点 · 操作 · 结果或回包摘要」。
 - 不问人，也没人会回答你。做不下去就把卡点写进结果文件后结束。"
 
-check="- 上不上机：只改颜色、图片的，代码里的值对得上就算过，不上机；其余一律上机（改了宽高、间距、字号、文案都可能溢出），跑起来、打开相关页面，用 dart MCP 查运行时错误和溢出（overflowed）。
+check="- 上不上机（Will哥 定）：只改颜色、图片的，代码里的值对得上就算过，不上机；其余一律上机（改了宽高、间距、字号、文案都可能溢出），跑起来、打开相关页面，用 dart MCP 查运行时错误和溢出（overflowed）。
   - 按原需求逐點覆蓋，含必要反例、失敗分支和兩端差異。只做有依據的重試，不擅自省略驗收點。"
 [ -n "$write_only" ] && check="- 本单只写代码、跑 analyze，不上机：同一个仓还有别的工人在同时改，写完由一个审查员合起来上机核。只改工单列出的文件。"
 skill_rule="- 改代码前先读必读 skill：${must:-（这个仓没有）}；遇到溢出读 flutter-fix-layout-issues，运行时报错读 dart-fix-runtime-errors，其余按挂上的 skill 说明用。"
@@ -156,7 +156,8 @@ work() {
 - 起网页：\`flutter run -d web-server${define} --web-port <空闲端口>\`，再 \`xcrun simctl openurl ${udid} http://127.0.0.1:<端口>/\` 用 Safari 打开。
 - 界面操作一律用 safe_mobile，app 填 Web（Safari 刚打开时 screen 可能回 APP_NOT_FOREGROUND，过几秒再 screen）：screen 拿元素的角色、坐标和临时 id，tap 按 id 点，swipe 滑动；第一次 screen 只看到一个铺满网页区的按钮，tap 它打开 Flutter 无障碍树。不 OCR、不按坐标点。页面文字脱敏时只给字数，判断靠结构、回包和 flutter run 输出。
 - 回桌面（例如加入主画面后从图标打开 PWA）用 safe_mobile launch Home，再 screen 找图标、tap 打开。
-- 截图留证用 \`xcrun simctl io ${udid} screenshot 证据路径.png\`，存完不打开、不读图。"
+- 截图留证用 \`xcrun simctl io ${udid} screenshot 证据路径.png\`，存完不打开、不读图。
+- 只用这台模拟器，不碰电脑上插着的 iPhone 真机；要连 Safari 调试时 ios_webkit_debug_proxy 必须带 \`-c null:9221,SIMULATOR:9222\`，只连模拟器。"
   fi
   # macOS 的 /bin/bash 是 3.2，没有 BASHPID；占用记在这个子 shell 的进程号上
   me=$(/bin/sh -c 'echo $PPID')

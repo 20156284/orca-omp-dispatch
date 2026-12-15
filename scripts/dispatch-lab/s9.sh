@@ -10,7 +10,7 @@ show() { python3 -B -c "
 import json,sys,os
 r=json.load(open(sys.argv[1]));d=sys.argv[2]
 print('   分級 %s｜升級 %s｜送驗.diff %s 位元組'%(r['tier'],[(u['to'],u['why'][0]) for u in r['upgraded']] or '無',os.path.getsize(d) if os.path.exists(d) else '無檔'))" "$1/.路由-工單-1-測試.json" "$1/證據/工單-1-測試/送驗.diff"; }
-echo "===== Z5 舊單（已有路由、清單不清楚→整倉比對）：250 個未追蹤文字檔，另有一張 3 MB 隨機位元組的圖檔排在第 200 個之後"
+echo "===== Z5 舊單（已有路由）清單改成寫不清楚：應拒派，不再退回整倉比對"
 echo x >"$REPO/a.txt"; mk Z5 工單-1-測試 一般 '`a.txt`'; go Z5 '{"review":"阻塞\n環境\n"}' >/dev/null 2>&1; p=$(plan_of Z5)
 python3 -B - "$p/工單-1-測試.md" <<'PY'
 import sys;p=sys.argv[1];t=open(p).read().replace('  - `a.txt`\n','  - `a.txt`\n  - 其餘照現有檔\n');open(p,'w').write(t)

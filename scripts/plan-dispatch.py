@@ -64,7 +64,7 @@ def schedule():
         labels = re.findall(r'(?m)^- 波次[:：](.*)$', header)
         if len(labels) > 1 or labels and not re.fullmatch(r'[1-9][0-9]*', labels[0].strip()):
             raise ValueError(f'{ticket.name} 波次必須是正整數')
-        if not passed(ticket):
+        if not passed(ticket) and not ticket_seal.handing(ticket):
             wave = int(labels[0]) if labels else 1
             waves[wave][Path(repos[0]).resolve()].append(ticket)
     return waves
@@ -80,7 +80,12 @@ def group(wave, repo, batch, check):
 def summary(start, outcome):
     lines = [f'# {plan.name}', '', outcome, f'耗時 {int(time.time()-start)} 秒', '']
     for t in tickets:
-        state = '通過' if passed(t) else disputed(t) or first_line(review(t)) or '未完成'
+        done = passed(t)
+        held = [] if done else ticket_seal.handing(t)
+        if done or held:
+            state = '通過' + (f'（{"、".join(Path(p).name for p, _ in held)} 已交接給 {held[0][1]}）' if held else '')
+        else:
+            state = disputed(t) or first_line(review(t)) or '未完成'
         lines.append(f'- {t.name} · {state}')
     reports = sorted(plan.glob('診斷-*.md')) + sorted(plan.glob('顧問-*.md')) + sorted(plan.glob('複核-*.md')) + sorted(plan.glob('抽查-*.md'))
     if reports:
@@ -138,7 +143,8 @@ def process(waves):
                 raise RuntimeError(f'第 {wave} 波未通過，後續波次暫停')
         if set(plan.glob('工單-*.md')) != set(tickets):
             raise RuntimeError('工單有增減，請核對後續跑')
-        stale = [t.name for t in tickets if not passed(t)]
+        # 早放锁后，排队的需求可能已接手改同一个文件、还没封存：算交接，不判失效
+        stale = [t.name for t in tickets if not passed(t) and not ticket_seal.handing(t)]
         if stale:
             raise RuntimeError('通過後檔案、回執或審查有變，需重驗：' + '、'.join(stale))
         outcome = '全部工單通過'
@@ -159,13 +165,19 @@ def process(waves):
     result = subprocess.run([shared / 'orca-report.sh', message])
     if result.returncode:
         print('回報未送達，結果保留在匯總.md', flush=True)
-    else:
-        # 回報送達就刪需求巡查，暫停後由待驗巡查接手
+    elif outcome == '全部工單通過' or (destination / '.orca-事項').exists():
+        # 回报送达就删需求巡查，暂停后由待验巡查接手；事项没建起来时留着巡查兜底
         subprocess.run([sys.executable,shared/'plan-watch.py','finish'])
     # 暫停時帶上各單結論（阻塞、需改工單…），Bot 看事項就知道卡在哪
     states = [] if outcome == '全部工單通過' else [line[2:] for line in (destination / '匯總.md').read_text().splitlines() if line.startswith('- 工單')]
-    dispatch_usage.note(destination, '\n'.join([outcome, *states]), status='done' if outcome == '全部工單通過' else 'waiting',
-                        reason='\n'.join([*(s for s in states if not s.endswith('· 通過')), outcome]))
+    # 只有没过的单全是外部阻塞才设等待；要改工单、不同意、打回都是 Bot 该动手，保持进行中
+    unpassed = [s for s in states if not s.rsplit(' · ', 1)[-1].startswith('通過')]
+    blocked = bool(unpassed) and all('阻塞' in s.rsplit(' · ', 1)[-1] for s in unpassed)
+    if outcome == '全部工單通過':
+        status = 'done'
+    else:
+        status = 'waiting' if blocked else 'in-progress'
+    dispatch_usage.note(destination, '\n'.join([outcome, *states]), status=status, reason='\n'.join([*unpassed, outcome]))
 
 
 def release_plan_lock(lock):
@@ -296,6 +308,7 @@ def await_orca():
     import fcntl
     print('等待 Orca 開啟，沿用原對話及既有證據',flush=True)
     waited=time.time()
+    (Path.home()/'.omp/run/plan-jobs').mkdir(parents=True,exist_ok=True)
     with (Path.home()/'.omp/run/plan-jobs/.orca-ready').open('a') as mutex:
         while marker.exists():
             # 等太久要留痕：每 30 分鐘記一行，巡查和人看日誌才知道還在等

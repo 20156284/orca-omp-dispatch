@@ -1,7 +1,12 @@
 """Pass seals: a pass counts only while ticket, receipt, declared files and the model's review still match."""
+import fcntl
 import hashlib
 import json
+import os
 import re
+import struct
+import subprocess
+import unicodedata
 from pathlib import Path
 
 import dispatch_usage
@@ -191,7 +196,7 @@ def seal(ticket, check, paths):
     state = dict(check=str(check), session=row['session'], review_sha=row['review_sha'],
                  ticket_sha=digest(ticket), receipt_sha=digest(ticket.with_name('回執-' + ticket.name)),
                  route_sha=digest(route_file(ticket)), extra_sha=digest(extra_file(ticket)),
-                 files={p: digest(p) for p in sorted(paths)})
+                 files={p: digest(p) for p in sorted(paths)}, before=starts(ticket.parent.resolve(), ticket.stem))
     seal_file(ticket).write_text(json.dumps(state, ensure_ascii=False, sort_keys=True))
     dispatch_usage.event(ticket, '封存', check=Path(check).name, session=row['session'])
 
@@ -210,21 +215,126 @@ def sealed(ticket):
     state = load(ticket)
     if not state:
         return 'stale'
-    ticket = Path(ticket)
+    since = seal_file(ticket).stat().st_mtime
+    try:
+        ok = intact(Path(ticket), state) and all(digest(p) == h or handed_on(p, h, since) for p, h in state['files'].items())
+    except (KeyError, TypeError, AttributeError):
+        return 'stale'
+    return 'ok' if ok else 'stale'
+
+
+def intact(ticket, state):
+    """除清单内文件外，审查、账本会话、工单、回执、路由、加验都和封存时一致。"""
     # 只存檔名：需求歸檔搬目錄後仍能核對；會話編號唯一，按它找帳本
     check = ticket.with_name(Path(state['check']).name)
     row = session_row(state['session'], check)
     newer = review_session(check)
     text = original(review_file(check).read_text()) if review_file(check).is_file() else ''
-    ok = (row is not None and row.get('status') == 0 and (newer is None or newer['session'] == state['session'])
-          and review_digest(check) == state['review_sha'] == row.get('review_sha')
-          and text.split('\n', 1)[0].strip() in ('过', '過')
-          and digest(ticket) == state['ticket_sha']
-          and digest(ticket.with_name('回執-' + ticket.name)) == state['receipt_sha']
-          and digest(route_file(ticket)) == state.get('route_sha')
-          and digest(extra_file(ticket)) == state.get('extra_sha')
-          and all(digest(p) == h for p, h in state['files'].items()))
-    return 'ok' if ok else 'stale'
+    return (row is not None and row.get('status') == 0 and (newer is None or newer['session'] == state['session'])
+            and review_digest(check) == state['review_sha'] == row.get('review_sha')
+            and text.split('\n', 1)[0].strip() in ('过', '過')
+            and digest(ticket) == state['ticket_sha']
+            and digest(ticket.with_name('回執-' + ticket.name)) == state['receipt_sha']
+            and digest(route_file(ticket)) == state.get('route_sha')
+            and digest(extra_file(ticket)) == state.get('extra_sha'))
+
+
+def path_key(value):
+    return hashlib.sha256(unicodedata.normalize('NFC', str(value)).casefold().encode()).hexdigest()
+
+
+def offset(path):
+    """文件在同仓 .paths 锁表里的字节位置。"""
+    return int(path_key(path)[:14], 16) + 1
+
+
+def holder(handle, at):
+    """这把字节锁此刻被哪个别的进程抱着，没人抱回 None；看不到本进程自己的锁。"""
+    pid, kind = struct.unpack('qqihh', fcntl.fcntl(handle, fcntl.F_GETLK, struct.pack('qqihh', at, 1, 0, fcntl.F_WRLCK, 0)))[2:4]
+    return None if kind == fcntl.F_UNLCK else pid
+
+
+def started(ticket, paths):
+    """每轮拿到预约时把清单内文件的哈希记进时间线账本（不在需求目录里，Bot 改不到）。"""
+    dispatch_usage.event(ticket, '開工前', files={p: digest(p) for p in sorted(paths)})
+
+
+def starts(plan, ticket=None):
+    """时间线账本里这个需求（或其中一张单）每轮开工前的哈希，{文件: [哈希…]}。"""
+    found = {}
+    try:
+        stream = dispatch_usage.timeline.open()
+    except OSError:
+        return found
+    with stream:
+        for line in stream:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if row.get('event') == '開工前' and row.get('plan') == str(plan) and ticket in (None, row.get('ticket')):
+                for path, sha in row.get('files', {}).items():
+                    found.setdefault(path, []).append(sha)
+    return found
+
+
+def handed_on(path, sealed_sha, since):
+    """封存后文件被改过，但改它的是更晚另一张有效封存的单，而且那张单某一轮是从本单封存的内容开工的：算交接，可连续多手。
+    手改、派工外改动、别的单改到一半都算失效；手改后再由别的单通过也洗不白（开工前哈希对不上）。"""
+    path = Path(path)
+    root = next((p for p in path.parents if (p / '_tickets').is_dir()), None)
+    if not root:
+        return False
+    for other in (*root.glob('_tickets/*/.通過-*.json'), *root.glob('_archive/*/.通過-*.json')):
+        try:
+            if other.stat().st_mtime <= since:
+                continue
+            took = json.loads(other.read_text()).get('before', {}).get(str(path), [])
+        except (OSError, ValueError, AttributeError):
+            continue
+        if sealed_sha in took and sealed(other.with_name(other.stem.removeprefix('.通過-') + '.md')) == 'ok':
+            return True
+    return False
+
+
+def handing(ticket):
+    """封存只因清单内文件变了才失效，而这些文件此刻都被别的派工抱着锁、且那个需求是从本单封存的内容开工的：交接中。
+    回 [(文件, 接手需求名)]，否则回 []。只在不持文件锁的进程里调用：另开再关会放掉本进程的 lockf 锁。"""
+    state = load(ticket)
+    try:
+        if not state or not intact(Path(ticket), state):
+            return []
+    except (KeyError, TypeError, AttributeError):
+        return []
+    since, locks, held, rounds = seal_file(ticket).stat().st_mtime, Path.home() / '.omp/run/ticket-coordination', [], {}
+    for path, sha in state['files'].items():
+        if digest(path) == sha or handed_on(path, sha, since):
+            continue
+        table = next((f for f in (locks / (path_key(p)[:20] + '.paths') for p in Path(path).parents) if f.exists()), None)
+        if not table:
+            return []
+        with table.open('rb') as handle:
+            pid = holder(handle, offset(path))
+        taker = taker_plan(pid) if pid else None
+        if taker and taker not in rounds:
+            rounds[taker] = starts(taker)
+        # 只认此刻持锁那一轮（最后一笔）是从本单封存的内容开工
+        if not taker or rounds[taker].get(path, [None])[-1] != sha:
+            return []
+        held.append((path, taker.name))
+    return held
+
+
+def taker_plan(pid):
+    """持锁进程所属的需求目录：看它和父进程的命令行。"""
+    for _ in range(2):
+        command = subprocess.run(['/bin/ps', '-ww', '-p', str(pid), '-o', 'ppid=,command='], capture_output=True, text=True,
+                                 env=dict(os.environ, LC_ALL='en_US.UTF-8')).stdout.strip()
+        found = re.search(r'(/\S+/_tickets/[^/\s]+)/', command + '/')
+        if found:
+            return Path(found[1]).resolve()
+        pid = command.split(None, 1)[0] if command else 0
+    return None
 
 
 def construction_reusable(ticket):
