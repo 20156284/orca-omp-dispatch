@@ -654,8 +654,11 @@ def review_ticket(tickets):
     if len(tickets) == 1:
         return tickets[0]
     merged = plan / f'合驗-{repo.name}-{identity[:8]}-第{wave}波-{key(str(tickets))[:8]}.md'
-    lines = [f'# 合驗：{repo.name} 第 {wave} 波', f'- 倉：`{repo}`',
-             '逐張核對，合併上機一次。打回只列失敗工單。']
+    lines = [f'# 合驗：{repo.name} 第 {wave} 波', f'- 倉：`{repo}`']
+    # 任一张单经 Will哥 批了 adb input，合验同一台模拟器也要放行
+    if any(re.search(r'(?m)^- (上機放行|上机放行)：adb input', t.read_text()) for t in tickets):
+        lines.append('- 上機放行：adb input')
+    lines.append('逐張核對，合併上機一次。打回只列失敗工單。')
     for ticket in tickets:
         lines.extend([f'\n## {ticket.name}', f'- 工单：{ticket}',
                       f'- 回执：{plan / ("回執-" + ticket.name)}'])
