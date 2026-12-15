@@ -1,5 +1,8 @@
 {
   "policy": "v4",
+  "review_lanes": {
+    "W": 4
+  },
   "auto_upgrade": false,
   "tiers": {
     "簡單": {

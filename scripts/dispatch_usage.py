@@ -67,7 +67,7 @@ def item_of(plan,create=False):
     return found
 
 
-def note(plan,text,status=None,create=False):
+def note(plan,text,status=None,create=False,reason=None):
     """把進度寫進這個需求的 Orca 事項，不喚醒 Bot；同一句不重複寫。交給背景線程送，不拖住派工和鎖。
     status 給 in-progress、waiting 或 done 時順帶改事項狀態。"""
     if not os.environ.get('ORCA_AGENT_SESSION_ID') or (status is None and last.get(str(plan))==text):
@@ -82,7 +82,8 @@ def note(plan,text,status=None,create=False):
             if orca('bot','item','comment',number,'--text',text) is None:
                 muted.append(plan)
             elif status and owned:
-                orca('bot','item','set',number,'--status',status,*(('--note',text) if status=='waiting' else ()))
+                # Orca 的等待原因只收一行、200 字內；全文已在上面的留言裡
+                orca('bot','item','set',number,'--status',status,*(('--note','；'.join((reason or text).splitlines())[:200]) if status=='waiting' else ()))
         except Exception:
             muted.append(plan)
     return notes.submit(send)

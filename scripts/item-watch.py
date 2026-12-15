@@ -103,9 +103,11 @@ def check(p):
         entry.update(reason=reason,version=item['version'])
         if now-item['lastActivityAt']/1000 < 900:
             continue
+        # 沒有變化就越拉越長：等待中 3、6、12 小時；進行中前三次照舊，之後也是 3、6、12 小時。事項一變就重新計
         if now >= entry.get('next',0):
             wake=True
-            entry['next']=now+(3540 if item['status']=='waiting' else (840,1740,3540)[min(2,entry['attempts'])])
+            steps=(10800,21600,43200) if item['status']=='waiting' else (840,1740,3540,10800,21600,43200)
+            entry['next']=now+steps[min(len(steps)-1,entry['attempts'])]
             entry['attempts']+=1
         pending[key]=entry
         ready.append(item['number'])

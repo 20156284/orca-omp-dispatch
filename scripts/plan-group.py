@@ -162,10 +162,13 @@ def admit_queue():
 
 
 @contextmanager
-def phase(exclusive, lane=''):
+def phase(exclusive, lane='', parallel=False):
     # Independent plans can write together. Validation sees a stable checkout.
-    # 有驗收在排隊時，新的施工先讓路；施工兩把都拿共享，兩條驗收道各拿一把獨佔
-    with (locks / (identity + '.phase')).open('a+b') as handle, (locks / (identity + '.phase.ios')).open('a+b') as ios:
+    # 有驗收在排隊時，新的施工先讓路；施工拿共享，驗收拿獨佔；parallel 時同倉驗收共享 .phase.review、只和施工互斥
+    # 進出 .phase.entry 串行：施工進場確認沒有並行驗收，並行驗收進場確認施工已退
+    with ExitStack() as files:
+        handle, ios, review, entry = (files.enter_context((locks / (identity + name)).open('a+b'))
+                                      for name in ('.phase', '.phase.ios', '.phase.review', '.phase.entry'))
         if not exclusive:
             since = time.monotonic()
             while (owner := waiting('.intent')):
@@ -173,15 +176,50 @@ def phase(exclusive, lane=''):
                     progress('施工讓路，等別的需求驗收完：' + Path(owner).name)
                     since = time.monotonic()
                 time.sleep(5)
+            fcntl.flock(entry, fcntl.LOCK_EX)
             fcntl.flock(handle, fcntl.LOCK_SH)
             fcntl.flock(ios, fcntl.LOCK_SH)
+            fcntl.flock(review, fcntl.LOCK_EX)
+            fcntl.flock(review, fcntl.LOCK_UN)
+            fcntl.flock(entry, fcntl.LOCK_UN)
             admit_queue()
             yield
             return
         with intent('.intent'):
-            fcntl.flock(ios if lane else handle, fcntl.LOCK_EX)
+            if lane:
+                fcntl.flock(ios, fcntl.LOCK_EX)
+            else:
+                fcntl.flock(entry, fcntl.LOCK_EX)
+                fcntl.flock(review, fcntl.LOCK_SH if parallel else fcntl.LOCK_EX)
+                fcntl.flock(handle, fcntl.LOCK_EX)
+                if parallel:
+                    fcntl.flock(handle, fcntl.LOCK_UN)
+                fcntl.flock(entry, fcntl.LOCK_UN)
             admit_queue()
             yield
+
+
+@contextmanager
+def review_slot(lane, count):
+    # 同倉驗收道：一道時排隊等；多道時拿第一把空著的，每道各用一台裝置
+    names = [identity + '.review' + lane] + [f'{identity}.review{lane}.{i}' for i in range(1, count)]
+    with ExitStack() as files:
+        gates = [files.enter_context((locks / name).open('a+b')) for name in names]
+        if count == 1:
+            fcntl.flock(gates[0], fcntl.LOCK_EX)
+            yield
+            return
+        while not any(free(gate) for gate in gates):
+            time.sleep(5)
+        yield
+
+
+def free(gate):
+    try:
+        fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
 
 
 def reader_env():
@@ -277,6 +315,8 @@ def review_of(ticket):
 
 
 policy = json.loads(runner.with_name('routing.json').read_text())
+workspace = repo.relative_to(Path.home() / 'project').parts[0] if Path.home() / 'project' in repo.parents else ''
+lanes = max(1, int(policy.get('review_lanes', {}).get(workspace, 1)))
 
 
 def route_file(ticket):
@@ -685,8 +725,9 @@ def verify(tickets,scopes,device,written=False,early=False):
         progress("排隊：等前一批驗收" if early else "排隊：等模擬器或獨佔驗收")
         simulators = ios_lane(tickets)
         lane = '' if simulators is None else '.ios'
-        with (locks / (identity + '.review' + lane)).open('a+b') as gate, phase(not early, lane), ExitStack() as held:
-            fcntl.flock(gate,fcntl.LOCK_EX)
+        # 施工上機會寫檔，仍獨佔；其餘安卓驗收按 routing.json 的 review_lanes 同倉並行
+        parallel = not lane and not device and lanes > 1
+        with phase(not early, lane, parallel), review_slot(lane, lanes if parallel else 1), ExitStack() as held:
             # 同一台 iOS 模擬器跨倉也一次只給一張單
             for udid in simulators or ():
                 fcntl.flock(held.enter_context((locks / f'sim-{udid}.device').open('a+b')), fcntl.LOCK_EX)

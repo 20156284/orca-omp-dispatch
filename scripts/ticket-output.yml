@@ -1,3 +1,6 @@
+# 工人和審查員關掉 omp 長期記憶（不注入、不提煉）：規則只從工單和 SKILL 來，免得舊記憶帶進過期做法
+memory:
+  backend: "off"
 tools:
   artifactSpillThreshold: 24
   artifactHeadBytes: 5
