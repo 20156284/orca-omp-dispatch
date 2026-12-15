@@ -1,6 +1,9 @@
 """Orca-owned scheduled precheck, tied to the originating Bot chat."""
 from pathlib import Path
 import json,os,subprocess,sys,time,uuid,re
+# 预检命令不带 -B，别在安装目录留 __pycache__
+sys.dont_write_bytecode=True
+import dispatch_usage
 base=Path.home()/'.omp/run/plan-patrol'
 cli=os.getenv('ORCA_CLI_COMMAND') or 'orca'
 def call(*args):
@@ -69,6 +72,21 @@ def stalled(x,now):
         return f'{int(quiet//60)} 分鐘沒有新進度，最後一行：{lines[-1] if lines else ""}'
     return None
 
+def mark(x,lead=None):
+    """卡住时在事项标题前缀写 lead，不给就是恢复、换回日志最后一行的阶段；用派工那个对话的身份写，写不上不影响巡查。"""
+    try:
+        if not x.get('chat') or not dispatch_usage.leads(x['plan']):
+            return
+        if lead is None:
+            lines=[l for l in (Path(x['plan'])/'plan.run.log').read_text().splitlines() if WAVE.search(l)]
+            lead=dispatch_usage.lead_of(lines[-1] if lines else '') or ''
+        os.environ['ORCA_AGENT_SESSION_ID']=x['chat']
+        found=dispatch_usage.item_of(x['plan'])
+        if found:
+            dispatch_usage.retitle(found.split()[0],lead)
+    except Exception:
+        pass
+
 def check(file):
     if not file.exists():
         return 1
@@ -84,11 +102,13 @@ def check(file):
         why=stalled(x,now)
         if not why and x.pop('stall',None):
             save(file,x)
+            mark(x)
         if not why or now<x.get('stallAfter',0):
             return 1
         # 卡住就叫醒总监报给用户，半小时最多一次
         x.update(stall=why,stallAfter=now+1740)
         save(file,x)
+        mark(x,'⚠卡住')
         return 0
     if not proc.returncode in (0,1):
         return 1
@@ -134,7 +154,7 @@ def submit(plan):
         item=call('automations','create','--name','巡查 · '+plan.name[:55]+' · '+key[:6],
                   '--bot',chats['bot'],'--runs-in','chat:'+owner,'--trigger','*/10 * * * *',
                   '--precheck',command,'--prompt',prompt+STALL_HINT)['automation']
-        state=dict(id=item['id'],plan=str(plan),start=time.time(),pid=0,bot=chats['bot'])
+        state=dict(id=item['id'],plan=str(plan),start=time.time(),pid=0,bot=chats['bot'],chat=env['ORCA_AGENT_SESSION_ID'])
         save(file,state)
         env['OMP_ORCA_PATROL']=key
     else:

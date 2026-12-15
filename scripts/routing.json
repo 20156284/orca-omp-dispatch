@@ -5,6 +5,7 @@
   },
   "auto_upgrade": false,
   "compile_gate": true,
+  "item_lead": ["W"],
   "tiers": {
     "簡單": {
       "施工": "task",

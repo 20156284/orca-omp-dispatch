@@ -31,6 +31,8 @@ mkdir "$lock" 2>/dev/null || { echo "这张工单已经有工人在做：$lock" 
 # 「- 類型：驗證」只驗不改，不派施工工人
 verify_only=
 grep -qE '^- (類型|类型)：(驗證|验证)' "$ticket" && verify_only=1
+# 「- 上機放行：adb input」是 Will哥 逐单批准的，只给这张单放行 adb input
+grep -qE '^- (上機放行|上机放行)：adb input' "$ticket" && export TICKET_ADB_INPUT=1
 evidence_dir="$dir/證據/$base"
 mkdir -p "$evidence_dir"
 [ -n "$single_review" ] || : >"$log"

@@ -1,6 +1,6 @@
 """Local dispatch telemetry. Never persist prompts, identifiers of accounts or credentials."""
 from concurrent.futures import ThreadPoolExecutor
-import fcntl, json, os, subprocess, time
+import fcntl, json, os, re, subprocess, time
 from pathlib import Path
 
 
@@ -31,6 +31,44 @@ def orca(*args):
     except Exception:
         return None
     return result if isinstance(result,dict) else None
+
+
+# 事项列表每行只露出标题前十几个字，球在谁手上只能写成很短的标题前缀
+LEAD=re.compile(r'^〔[^〕]*〕')
+STAGES=(('排隊',re.compile(r'排隊：|等同倉驗收退場')),('驗收',re.compile(r'開始驗收|驗收結論')),('施工',re.compile(r'施工 |打回 |編譯閘退回')))
+
+
+def leads(plan):
+    """routing.json 的 item_lead 列出开了标题前缀的工作区（需求目录上两层的目录名）。"""
+    return Path(plan).parent.parent.name in json.loads(Path(__file__).with_name('routing.json').read_text()).get('item_lead',())
+
+
+def lead_of(text):
+    return next((name for name,pattern in STAGES if pattern.search(text)),None)
+
+
+def retitle(number,lead):
+    """把事项标题前缀换成 lead，空字串是去掉前缀；回事项现况，读不到回 None。"""
+    item=(orca('bot','item','show',number) or {}).get('item')
+    if not isinstance(item,dict) or not isinstance(item.get('title'),str):
+        return None
+    title=(f'〔{lead}〕' if lead else '')+LEAD.sub('',item['title'])
+    if title!=item['title']:
+        orca('bot','item','set',number,'--title',title)
+    return item
+
+
+def link_patrol(plan):
+    """把本批需求巡查挂到事项上，Orca 才认这张事项有东西在跑；挂不上不挡派工。"""
+    key=os.environ.get('OMP_ORCA_PATROL')
+    found=key and leads(plan) and item_of(plan)
+    if not found:
+        return
+    try:
+        patrol=json.loads((Path.home()/'.omp/run/plan-patrol'/key).read_text())['id']
+    except (OSError,ValueError,KeyError):
+        return
+    orca('bot','item','link',found.split()[0],'automation:'+patrol)
 
 
 unmatched=set()
@@ -67,9 +105,9 @@ def item_of(plan,create=False):
     return found
 
 
-def note(plan,text,status=None,create=False,reason=None):
+def note(plan,text,status=None,create=False,reason=None,lead=None):
     """把進度寫進這個需求的 Orca 事項，不喚醒 Bot；同一句不重複寫。交給背景線程送，不拖住派工和鎖。
-    status 給 in-progress、waiting 或 done 時順帶改事項狀態。"""
+    status 給 in-progress、waiting 或 done 時順帶改事項狀態。lead 是標題前綴，不給就從這句話判，空字串是去掉。"""
     if not os.environ.get('ORCA_AGENT_SESSION_ID') or (status is None and last.get(str(plan))==text):
         return None
     last[str(plan)]=text
@@ -81,7 +119,12 @@ def note(plan,text,status=None,create=False,reason=None):
             number,*owned=found.split()
             if orca('bot','item','comment',number,'--text',text) is None:
                 muted.append(plan)
-            elif status and owned:
+                return
+            mark=(lead_of(text) if lead is None else lead) if leads(plan) else None
+            item=None if mark is None else retitle(number,mark)
+            # Bot 自己开的事项也跟着改状态，但不替它关、不重开它关掉的，也不动它挂着问题的「需要你」
+            theirs=bool(item) and status in ('in-progress','waiting') and item.get('status') in ('planned','in_progress','waiting')
+            if status and (owned or theirs):
                 # Orca 的等待原因只收一行、200 字內；全文已在上面的留言裡
                 orca('bot','item','set',number,'--status',status,*(('--note','；'.join((reason or text).splitlines())[:200]) if status=='waiting' else ()))
         except Exception:

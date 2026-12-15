@@ -131,8 +131,9 @@ def process(waves):
     destination = plan
     count = sum(len(batch) for groups in waves.values() for batch in groups.values())
     # 先等事項開好，各倉施工程序才找得到它
-    if started := dispatch_usage.note(plan, f'開始派工：{count} 張工單，進度逐條寫在這裡', status='in-progress', create=True):
+    if started := dispatch_usage.note(plan, f'開始派工：{count} 張工單，進度逐條寫在這裡', status='in-progress', create=True, lead='施工'):
         started.result()
+        dispatch_usage.link_patrol(plan)
     try:
         for wave in sorted(waves):
             groups = waves[wave]
@@ -177,7 +178,10 @@ def process(waves):
         status = 'done'
     else:
         status = 'waiting' if blocked else 'in-progress'
-    dispatch_usage.note(destination, '\n'.join([outcome, *states]), status=status, reason='\n'.join([*unpassed, outcome]))
+    # 脚本自己开的事项通过就关，前缀去掉；Bot 的需求事项通过后还要它核对收尾
+    mine = len(((destination / '.orca-事項').read_text() if (destination / '.orca-事項').is_file() else '').split()) > 1
+    lead = '外部' if blocked else '' if status == 'done' and mine else '等Bot'
+    dispatch_usage.note(destination, '\n'.join([outcome, *states]), status=status, reason='\n'.join([*unpassed, outcome]), lead=lead)
 
 
 def release_plan_lock(lock):
