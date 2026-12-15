@@ -37,22 +37,6 @@ def check(file):
         return 1
     if time.time()-x['start']<60 or time.time()<x.get('retryAfter',0):
         return 1
-    if x.get('paused'):
-        plan=Path(x['plan'])
-        summary=plan/'匯總.md'
-        if not plan.is_dir() or not summary.exists() or summary.stat().st_mtime_ns != x['paused']:
-            stop(file,x)
-            return 1
-        if (plan/'.plan.lock').exists():
-            return 1
-        # The item patrol owns tracked work. Keep a fallback only for untracked blocks.
-        if x.get('bot'):
-            rows=call('bot','item','list','--bot',x['bot'],'--limit','100')['items']
-            if any(plan.name in json.dumps(i,ensure_ascii=False) for i in rows):
-                return 1
-        if not any(r.read_text(errors='replace').lstrip().startswith('阻塞') for r in plan.glob('審查-*.md')):
-            stop(file,x)
-            return 1
     proc=subprocess.run(['/bin/ps','-p',str(x['pid']),'-o','command='],capture_output=True,text=True)
     if proc.returncode==0 and '--run-locked' in proc.stdout and x['plan'] in proc.stdout:
         return 1
@@ -153,9 +137,6 @@ def update(event):
     state=json.loads(file.read_text())
     if event=='start':
         state['pid']=os.getppid()
-        save(file,state)
-    elif event=='paused' and (Path(state['plan'])/'匯總.md').is_file():
-        state.update(paused=(Path(state['plan'])/'匯總.md').stat().st_mtime_ns,retryAfter=time.time()+840)
         save(file,state)
     else:
         stop(file,state)

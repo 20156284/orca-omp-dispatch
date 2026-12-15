@@ -55,10 +55,6 @@ def select(items,s,now):
         if (i.get('assignee') or {}).get('name')!=s['bot']:continue
         if i['status'] not in ('in_progress','in-progress','waiting') or i.get('question'):
             continue
-        reason=(i.get('wait') or {}).get('text','')
-        if i['status']=='waiting' or i.get('wait'):
-            if re.search('不設提醒|不设提醒|已设提醒|已設提醒|待批准|等确认|等授權|待授权|待授權|需人工|暫緩|已取消|定時提醒|定时提醒|等批准|待批准|等授權|等授权|等待確認|等主人決定|手動暫停|手动暂停|三退|加驗不同意|需改工[單单]',reason):continue
-            if not re.search('阻塞|環境|环境|服務|服务|開發服|开发服|網路|网络|隧道|404|模擬器|模拟器|裝置|设备|設備|待驗|待验|補驗|补验|上機|上机|排隊|排队|依賴|依赖|離線|离线|鎖|锁|測試|测试|恢復|恢复',reason):continue
         if (i.get('snoozedUntil') or 0)>now*1000:continue
         rows.append(i)
     return rows
@@ -95,15 +91,15 @@ def check(p):
     wake=False
     for item in rows:
         key=str(item['number'])
-        entry=pending.get(key,{})
-        if entry.get('version') != item['version'] and not (
-                item['status']=='waiting' and entry.get('reason')==(item.get('wait') or {}).get('text','')):
-            entry={'version':item['version'],'attempts':0}
+        entry=pending.get(key,{'attempts':0})
+        # 只有狀態變了才重新計；Bot 被喚醒後改寫等待原因不算變化
+        if entry.setdefault('status',item['status']) != item['status']:
+            entry={'status':item['status'],'attempts':0}
         reason=(item.get('wait') or {}).get('text','')
         entry.update(reason=reason,version=item['version'])
         if now-item['lastActivityAt']/1000 < 900:
             continue
-        # 沒有變化就越拉越長：等待中 3、6、12 小時；進行中前三次照舊，之後也是 3、6、12 小時。事項一變就重新計
+        # 沒有變化就越拉越長：等待中 3、6、12 小時；進行中前三次照舊，之後也是 3、6、12 小時。狀態一變就重新計
         if now >= entry.get('next',0):
             wake=True
             steps=(10800,21600,43200) if item['status']=='waiting' else (840,1740,3540,10800,21600,43200)

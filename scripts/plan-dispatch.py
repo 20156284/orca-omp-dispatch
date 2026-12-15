@@ -160,8 +160,9 @@ def process(waves):
     if result.returncode:
         print('回報未送達，結果保留在匯總.md', flush=True)
     else:
-        subprocess.run([sys.executable,shared/'plan-watch.py','paused' if outcome.startswith('暫停') else 'finish'])
-    # 暫停時帶上各單結論（阻塞、需改工單…），待驗巡查才分得出該不該提醒
+        # 回報送達就刪需求巡查，暫停後由待驗巡查接手
+        subprocess.run([sys.executable,shared/'plan-watch.py','finish'])
+    # 暫停時帶上各單結論（阻塞、需改工單…），Bot 看事項就知道卡在哪
     states = [] if outcome == '全部工單通過' else [line[2:] for line in (destination / '匯總.md').read_text().splitlines() if line.startswith('- 工單')]
     dispatch_usage.note(destination, '\n'.join([outcome, *states]), status='done' if outcome == '全部工單通過' else 'waiting',
                         reason='\n'.join([*(s for s in states if not s.endswith('· 通過')), outcome]))
