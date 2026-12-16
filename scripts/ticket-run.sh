@@ -5,7 +5,7 @@
 set -u
 # Orca 退出时按 ORCA_PROVIDER_TREE 扫杀孤儿进程，清掉才能让后台工人活过 Orca 退出
 [ -z "${ORCA_PROVIDER_TREE-}" ] || exec env -u ORCA_PROVIDER_TREE bash "$0" "$@"
-sync= write_only= review_only= single_review=
+sync= write_only= review_only= single_review= build_only=
 stage="$(cd "$(dirname "$0")" && pwd)/omp-stage.py"
 quality="$(dirname "$stage")/ticket-quality.py"
 output_config="$(dirname "$stage")/ticket-output.yml"
@@ -15,6 +15,7 @@ while [ $# -gt 1 ]; do
     --single-review) single_review=1 ;;
     --with-device) : ;;
     --write-only) write_only=1 ;;
+    --build-only) build_only=1 ;;
     --review-only) review_only=1 ;;
     *) echo "不认识的参数：$1" >&2; exit 2 ;;
   esac
@@ -64,9 +65,18 @@ export TICKET_WORKER=1 TICKET_SKILLS=$must PYTHONDONTWRITEBYTECODE=1
 # Flutter 仓：由脚本替工人领共用的安卓模拟器，App 和 H5 的界面操作都走 safe_mobile（脱敏照 safe-api 的设置，不关）
 pool=$HOME/project/${ws%%/*}/scripts/emu-pool.mjs pkg=
 aliases=$HOME/.config/safe-api/aliases/${ws%%/*}-$(basename "$repo").json
-if [ "$stack" = flutter ] && [ -f "$pool" ] && [ -z "$write_only" ]; then
+case "$ws" in onv/*/onv) aliases=$HOME/.config/safe-api/aliases/onv-$(basename "$(dirname "$repo")")-onv.json ;; esac
+# 新线判定静态验收（改动只有日志、注释，或工单标了不上机）：不领模拟器、不起 App
+static=${TICKET_STATIC-}
+if [ "$stack" = flutter ] && [ -f "$pool" ] && [ -z "$write_only$static" ]; then
   pkg=$(sed -nE 's/^applicationId=(.+)$/\1/p' "$repo/android/key.properties" 2>/dev/null | head -1)
   [ -n "$pkg" ] || pkg=$(grep -hsE '^[[:space:]]*applicationId[[:space:]=]+"' "$repo"/android/app/build.gradle* | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
+  # ONV 的 Gradle 包名跟随本仓 dart defines，不把变量名当作包名卸载。
+  if [ "$pkg" = 'onv.com.cn$packageSuffix' ]; then
+    pkg=$(jq -r 'if .BRAND == "onv" and ((.APP_LANG // "") == "") then
+       if (.APP_SHOW | tostring) == "true" then "onv.com.cn.show" else "onv.com.cn" end
+       else empty end' "$repo/config.json" 2>/dev/null || :)
+  fi
 fi
 # 工单写「- 装置：iPhone Safari」：H5 只在 iPhone 模拟器的 Safari 验（Will哥 定），不领安卓
 safari=
@@ -80,10 +90,26 @@ rules="- 工具查詢先限文件、行數和欄位，大輸出存檔後只讀�
 - 证据（截图、日志摘录、量测、回包）一律存到 ${evidence_dir}/，不放仓内 .tmp（收尾清理会删），收尾不删证据；结论里引用证据写这个目录下的完整路径。
 - 投票、签到、抽奖、发消息、评论、付款、上传这类做一次就留痕的操作：做之前先读 ${dir}/操作紀錄.md，同一验收点已记录做过的不再做，只唯读核对远端结果；做了立刻追加一行「时间 · ${base} · 验收点 · 操作 · 结果或回包摘要」。
 - 不问人，也没人会回答你。做不下去就把卡点写进结果文件后结束。"
+# 新线：施工、验收都在脚本给这张单的工作树里做，提交和写回真仓由脚本做；工单里按真仓写的命令换成工作树里的基准
+[ -z "${TICKET_SLOT-}" ] || rules="$rules
+- 工作目錄 ${TICKET_REVIEW_TREE} 是腳本給這張單的專用工作樹，改動由腳本提交；工單裡寫的真倉路徑 ${repo} 一律換成它，真倉不讀不寫。
+- 工單裡的命令換基準：真倉的提交版本在這裡叫 upstream，工單寫的 \`git diff\`、\`git diff HEAD\`、\`git show HEAD:檔\` 改成 \`git diff upstream -- 檔\`、\`git show upstream:檔\`；只看本單改了什麼用 \`git diff main...HEAD\`。工單寫的 \`node scripts/verify.mjs <倉>\` 改跑 \`python3 '$quality' verify '$ticket'\`，它在這棵工作樹裡分析本單改過的 dart 檔。git 只讀。"
 
-check="- 上不上机（Will哥 定）：只改颜色、图片的，代码里的值对得上就算过，不上机；其余一律上机（改了宽高、间距、字号、文案都可能溢出），跑起来、打开相关页面，用 dart MCP 查运行时错误和溢出（overflowed）。
-  - 按原需求逐點覆蓋，含必要反例、失敗分支和兩端差異。只做有依據的重試，不擅自省略驗收點。"
+look="只在當前工作樹上驗，不准把倉複製出去或在副本裡改檔代驗，也不採用這樣得出的證據。"
+test="只在當前工作樹上測，不准把倉複製出去或在副本裡改檔。"
+if [ -n "${TICKET_REVIEW_TREE-}" ]; then
+  look="只在腳本給的封版副本 ${TICKET_REVIEW_TREE} 上驗，不准自己複製倉、不准改副本裡的檔、不准去讀或跑真倉 ${repo}；這樣得出的證據不採用。工單、回執、取證紀錄、送驗.diff 裡寫的真倉路徑 ${repo} 一律換成副本 ${TICKET_REVIEW_TREE} 再讀。"
+  test="只在腳本給的封版副本 ${TICKET_REVIEW_TREE} 上測，不准自己複製倉、不准改副本裡的檔、不准去讀或跑真倉 ${repo}；這樣得出的證據不採用。回執、取證紀錄、送驗.diff 裡寫的真倉路徑 ${repo} 一律換成副本 ${TICKET_REVIEW_TREE} 再讀。"
+fi
+check="- 上不上机（Will哥 定）：只改颜色、图片的，代码里的值对得上就算过，不上机；其余上机只做三件事：跑起来、dart MCP 查不报错（含 overflowed）、打开本单相关页面看一眼对上验收点。
+  - 只验工单写明的验收点，不自己加反例、失败分支、全量回归或两端对比；一次跑通就下结论，不反复重跑。"
 [ -n "$write_only" ] && check="- 本单只写代码、跑 analyze，不上机：同一个仓还有别的工人在同时改，写完由一个审查员合起来上机核。只改工单列出的文件。"
+[ -n "$static" ] && check="- 本單靜態驗收（改動只有日誌、註釋，或工單標了不上機）：不起 App、不領模擬器、不上機。按 diff、代碼和分析結果逐點核；工單裡要上機才能驗的驗收點判「不適用」，理由寫「靜態驗收：」加上代碼層面的依據。"
+# 上机的两条规矩：先定入口再动手；操作有预算，没进展就换办法
+fv=$HOME/project/${ws%%/*}/scripts/fv.mjs jump='用项目自己的调试入口'
+[ -f "$fv" ] && jump="在 $(dirname "$(dirname "$fv")") 下执行 \`node scripts/fv.mjs go <路由> --repo <工作目录的绝对路径> --vm <vm.uri 的内容>\`（或 eval 项目自己的跳转方法）"
+entry_rule="上机前先定入口再动手：只读代码，从工单「真機路徑」、路由表和调用点确认目标页怎么进。界面上点得到就照路径点；入口要靠后端数据或开关才出现、界面上点不到，而验收目标只是这一页本身时，直接跳路由：${jump}。两种都走不通就停，判阻塞并写清入口在哪、缺什么，不在别的页面乱点找入口"
+budget_rule="操作有预算：同一个目标最多三轮「读元素→点」；连续两次读到的元素没变、或点了没进到新页面，就换办法（别名、跳路由），不重复同一个动作。要看页面结构用 dart MCP 读一次 Widget 树，不反复读互动元素"
 skill_rule="- 改代码前先读必读 skill：${must:-（这个仓没有）}；遇到溢出读 flutter-fix-layout-issues，运行时报错读 dart-fix-runtime-errors，其余按挂上的 skill 说明用。"
 
 worker_check="只做本单静态检查和必要的局部验证，回执列出未上机的验收点，交独立审查员上机。"
@@ -99,6 +125,8 @@ $worker_check
 - 回執逐項寫檢查命令和結果、證據位置、未驗或環境阻塞。不可把未測寫成通過。
 $rules
 - 最后把回执写到 ${receipt}（简体中文）：改了哪些文件；每个验收点怎么验的、结果、证据路径；没做到的和原因。"
+[ -z "${TICKET_SLOT-}" ] || prompt="$prompt
+- 清單裡的檔若有合併衝突標記（<<<<<<<、=======、>>>>>>>），兩邊的改動都保留原意、解決後不留標記。"
 
 review_prompt="你是审查员，只核这一张工单：$ticket
 先按原始需求与验收点独立检查，再核对回执：${receipt}。仅在证据不足时按需读日志：${log}"
@@ -113,12 +141,14 @@ review_prompt="$review_prompt
 $check
 - 要上机的你自己上机复核一遍，不拿工人的证据代替：工人可能漏看溢出。
 - 溢出（overflowed）、运行时报错一律算不过；代码要合必读 skill：${must:-（这个仓没有）}。
+- 打回只限：验收点没做到、溢出或运行时报错、编译不过。注释、文档、证据整理、命名这类不影响运行的写进结论「建议」一节，照样判「过」。
 - 你只核不改：不改代码、不改工单。
 $rules
 - 最后把结论写到 ${review}（简体中文），第一行只写「过」「打回」「阻塞」或「需改工单」；打回逐条写要改什么（文件:行、依据、怎么验）；阻塞写清卡在什么外部条件、条件满足后怎么验；本单自己的改动需要改清单外的文件时写「需改工单」，列出要加的文件，不要写打回；整仓因其他原因编译不过写「阻塞」。"
 
 work() {
-  cd "$repo" || exit 1
+  # 封版副本驗收：驗收、取證在副本樹裡跑，需求目錄、證據、別名庫、包名、必讀 skill 仍按真倉算
+  cd "${TICKET_REVIEW_TREE:-$repo}" || exit 1
   rm -f "$review"
   if [ -n "$write_only" ] && [ -n "$verify_only" ]; then
     [ -s "$receipt" ] || printf '驗證單：不施工，由驗收員按原需求直接核。\n' >"$receipt"
@@ -126,7 +156,25 @@ work() {
     rmdir "$lock"
     exit 0
   fi
+  review_tools=(--only-mcp="$mcp")
   device="装置：脚本没有预备模拟器。要上机就用工作区的 emu-pool 领一台安卓（iPhone 用 xcrun simctl 建），一张单最多一台，用完当场关掉，自己建的删掉。"
+  [ -z "$static" ] || device="装置：本单静态验收，不上机。"
+  app_target= app_rule='界面操作一律用 safe_mobile'
+  plugin_dir="$HOME/.omp/agent/scripts/mobile-check"
+  if [ "$stack" = flutter ] && [ -z "$write_only$safari$static" ] &&
+      ! grep -Eiq '^- (裝置|装置|平台|驗收端|验收端|上機|上机)：[[:space:]]*(H5|Web|Chrome|否|無|无|不需要|不上機|不上机)[[:space:]]*$' "$ticket" &&
+      [ -f tool/main_marionette.dart ] && grep -qE '^  marionette_flutter:' pubspec.yaml && [ -f "$plugin_dir/.mcp.json" ]; then
+    review_tools=(--plugin-dir "$plugin_dir" --only-mcp=dart,mobile-check:marionette)
+    app_target=" -t tool/main_marionette.dart"
+    sdk_version=$(jq -r '.flutter // empty' "$repo/.fvmrc" 2>/dev/null || :)
+    if [[ "$sdk_version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] && [ -x "$HOME/fvm/versions/$sdk_version/bin/flutter" ]; then
+      export PATH="$HOME/fvm/versions/$sdk_version/bin:$PATH"
+    fi
+    app_rule='App 内用 mcp__mobile_check_marionette_connect(uri=本单 vm.uri) 连接同一个 Debug App，优先按 key、identifier 或文字 tap。必要时 get_interactive_elements 定位，按控件边界操作。Dart MCP 查目标 Widget 和运行错误。复用同次操作，不重复截图，不输出原始树、敏感文字或 URI。断线先重连，失败如实记录。仅系统弹窗和 H5 用 safe_mobile'
+  fi
+  if [ -n "$app_target" ] && [ -z "$pkg" ]; then
+    device="装置：只用 node $pool claim --who \"$base\" 领取空闲 Android 模拟器，退出前卸载本单安装的 App 并用同一名字归还。用 python3 '$stage' app-run ${evidence_dir} -d <模拟器编号>$app_target 按仓内配置启动并等 VM 地址（它边等边看进程和断线，失败自己重来最多三次，再不行如实报阻塞，不要自己空等）。只连接本单 VM URI，Dart MCP 使用 vm_service、widget_inspector 和 get_runtime_errors。${app_rule}。${entry_rule}。${budget_rule}。缺少构建配置如实报阻塞，不猜包名，不碰真机。"
+  fi
   if [ -n "$safari" ] && [ -z "$write_only" ] && [ -z "$udid" ]; then
     echo "阻塞" >"$review"; echo "工单写了 iPhone Safari，但没给模拟器 UDID" >>"$review"
     rmdir "$lock"; exit 1
@@ -189,14 +237,18 @@ work() {
     define=
     [ -f "$repo/config.json" ] && define=" --dart-define-from-file=config.json"
     device="装置：脚本已替这张单领好共用的安卓模拟器 ${serial}，单做完由脚本卸 App、归还；不要自己领、关、删，也不要另建模拟器（工单里叫你领或建 iPhone、安卓模拟器的，一律改用这台）。
-- App：\`flutter run -d ${serial}${define}\` 起 debug 版，safe_mobile 的 app 填 App。
+- App：用 \`python3 '$stage' app-run ${evidence_dir} -d ${serial}${define}${app_target}\` 起 debug 版并等 VM 地址：它在后台起 flutter run（日志 ${evidence_dir}/run.log，进程号 ${evidence_dir}/run.pid），等到地址就印出来（也写在 ${evidence_dir}/vm.uri，就是 appUri）。等的同时它看进程还在不在、日志有没有断线或启动失败，失败自动收掉重来，最多三次；三次都不行会回非零并印原因，这时把原因和日志路径如实写进结论，不要自己用 sleep 或 until 空等，也不要另起 flutter run。safe_mobile 的 app 填 App。
+- ${entry_rule}。
+- ${budget_rule}。
+- dart MCP 必用：先调 \`mcp__dart_vm_service\`（command: connect，appUri）连上，再每打开一个相关页面调一次 \`mcp__dart_get_runtime_errors\`（appUri），溢出、报错都在这里看；看布局用 \`mcp__dart_widget_inspector\`；要刷新页面用 \`mcp__dart_hot_reload\`，不重新 flutter run、不重新编译。结论里贴 get_runtime_errors 的返回，没贴等于没验。
+- dart MCP 连线的已知报错：参数名必须是 appUri（写成 uri、vmServiceUri 报 No URI provided）；报 Unsupported URL scheme 就把地址的 http 改成 ws、末尾加 ws；只连本单 vm.uri 里的 App，\`dtd\` 列出的别的仓的实例不连。只连上、只查说明、报错的调用不算数。
 - H5：\`flutter run -d web-server${define} --web-hostname 0.0.0.0 --web-port <空闲端口>\`，再 \`adb -s ${serial} shell am start -a android.intent.action.VIEW -d http://10.0.2.2:<端口>/ com.android.chrome\`，safe_mobile 的 app 填 Web；第一次 screen 只看到一个铺满网页区的按钮，tap 它打开 Flutter 无障碍树，之后就能看到页面元素。
 - 系统桌面和桌面弹出的对话框（例如 Chrome 加入主画面后的「新增」确认框）safe_mobile 的 app 填 Home：直接 screen、tap；回桌面用 launch Home（它会按 Home 键），再 screen 找图标、tap 打开。
-- 界面操作一律用 safe_mobile：先 list 看有没有现成别名，有就用 alias 一步走到；没有就 screen 拿元素的角色、坐标和临时 id，tap 按 id 点，swipe 滑动。不靠截图认字、不 OCR、不用 adb 或 simctl 按坐标点。页面文字脱敏时只给字数，判断靠结构和 dart MCP，不要设法读原文。
+- ${app_rule}：先 list 看有没有现成别名，有就用 alias 一步走到；没有就 screen 拿元素的角色、坐标和临时 id，tap 按 id 点，swipe 滑动。不靠截图认字、不 OCR、不用 adb 或 simctl 按坐标点。页面文字脱敏时只给字数，判断靠结构和 dart MCP，不要设法读原文。
 - 走通一条新路径（例如冷启动关掉弹窗、进会员中心）后，把它记成别名加进 ${SAFE_MOBILE_CONFIG} 的 aliases（当场生效，单做完脚本存回这个仓的别名库，下一张单直接能用；已有的不删）。格式：键是别名，值是 {\"app\":\"App 或 Web\",\"description\":\"一句话\",\"steps\":[{\"launch\":true},{\"wait\":1500},{\"tap\":{\"text\":\"源码里的按钮文字\"}},{\"tap\":{\"identifier\":\"Semantics 标识\"}},{\"tap\":{\"role\":\"image\",\"index\":-1}},{\"tap\":{\"text\":\"知道了\"},\"optional\":true},{\"swipe\":\"up\"}]}；text 从源码取、不从屏幕读，匹配整段标签或其中一行；没有文字和标识的图标钮用 role＋index（screen 里这个角色的第几个，从 1 数；负数倒数，弹窗盖在页面上时关闭钮常是最后一个，用 -1，页面上的图片数会变，正数序号靠不住）；时有时无的弹窗加 optional，找不到就跳过，但 role＋index 在弹窗没出现时会点中页面上的元素，所以只用在必定出现的弹窗上。这个文件的其他部分不改。别名只记一次、试跑一次，跑不通就删掉这条、照常按 id 点，不反复调试别名（别名是给下一张单省时间的，不是这张单的活）。
 - 同仓可能有另一位验收员同时在别的装置上机：只对 ${serial} 操作，不跑 flutter clean，不删 build/、.dart_tool/；Gradle 或 Flutter 报锁等待、\`Timeout waiting to lock\` 就等一两分钟重跑原命令。
 - 工单要截图留证时，用 \`adb -s ${serial} exec-out screencap -p > 证据路径.png\` 存成文件，存完不打开、不读图（脱敏管不到图片）。
-- 报错、闪退用 dart MCP 连上这个 App 查运行时错误，再看 flutter run 的输出；dart MCP 用不了（例如报 Dart SDK 版本太低）就不再折腾它，改在 flutter run 输出和 \`adb -s ${serial} logcat -s flutter\` 里搜 overflowed、EXCEPTION CAUGHT、RenderFlex、Unhandled Exception。"
+- 只有 dart MCP 连不上（结论里贴报错原文）才退到 ${evidence_dir}/run.log 和 \`adb -s ${serial} logcat -s flutter\` 里搜 overflowed、EXCEPTION CAUGHT、RenderFlex、Unhandled Exception。"
   fi
   if [ -z "$review_only$single_review$verify_only" ]; then
     # 上次施工中斷：把中斷紀錄交給新工人，先核對倉內現有差異再續做，不從頭重來
@@ -205,9 +257,10 @@ work() {
     [ -s "$interrupted" ] && resume="
 - 上次施工中断，先读 ${interrupted} 和需求目录的 操作纪录.md，核对仓里现有差异再续做；做过的一次性操作不再做。"
     rm -f "$receipt"
+    worker_tools=(--only-mcp="$mcp")
     worker_device="本轮施工不上机，独立验收员负责上机。"
-    if [ -z "$write_only" ] && grep -qxF -- '- 施工上機：是' "$ticket"; then worker_device=$device; fi
-    python3 "$stage" 施工 "$ticket" --config "$output_config" --auto-approve --max-time 90m --only-mcp="$mcp" "${skills[@]}" "$prompt$resume
+    if [ -z "$write_only" ] && grep -qxF -- '- 施工上機：是' "$ticket"; then worker_device=$device; worker_tools=("${review_tools[@]}"); fi
+    python3 "$stage" 施工 "$ticket" --config "$output_config" --auto-approve --max-time 90m "${worker_tools[@]}" "${skills[@]}" "$prompt$resume
 $worker_device" >>"$log" 2>&1
     code=$?
     if [ "$code" -ne 0 ] || [ ! -s "$receipt" ]; then
@@ -217,7 +270,7 @@ $worker_device" >>"$log" 2>&1
       { printf '\n# 施工中斷 %s\n退出碼 %s，日誌 %s，會話見 用量.md 最後一列\n\n## 中斷時的回執\n' "$(date '+%F %T')" "$code" "$log"
         cat "$receipt" 2>/dev/null || echo '（沒有回執）'
         printf '\n## 清單內檔案的未提交差異\n'
-        if [ ${#scope_files[@]} -gt 0 ]; then git -C "$repo" status --short -- "${scope_files[@]}" 2>&1; git -C "$repo" diff --stat -- "${scope_files[@]}" 2>&1
+        if [ ${#scope_files[@]} -gt 0 ]; then git -C "${TICKET_REVIEW_TREE:-$repo}" status --short -- "${scope_files[@]}" 2>&1; git -C "${TICKET_REVIEW_TREE:-$repo}" diff --stat -- "${scope_files[@]}" 2>&1
         else echo '（工單清單解析不了，下面是整倉狀態，可能混有別的改動）'; git -C "$repo" status --short 2>&1 | head -200; fi; } >>"$interrupted"
       printf '施工未完成，退出码 %s，检查日志 %s，中断纪录 %s\n' "$code" "$log" "$interrupted" >>"$receipt"
       echo '施工中斷' >"$review"
@@ -234,14 +287,14 @@ $worker_device" >>"$log" 2>&1
     printf '\n本機自檢退出碼 %s，自檢明細 %s。非零需審查員核實歸因。\n' "$check_result" "$dir/自檢-$base.md" >>"$receipt"
   fi
   usage="$dir/用量.md"
-  if [ -n "$write_only" ]; then
+  if [ -n "$write_only$build_only" ]; then
     printf '写完\n' >"$review"
   else
     unset TICKET_SCOPE
     evidence="$dir/取證-$base.md"
     if python3 "$quality" split "$ticket"; then
       : >"$evidence"
-      python3 "$stage" 取證 "$ticket" --config "$output_config" --auto-approve --max-time 25m --only-mcp="$mcp" "${skills[@]}" "你是獨立介面測試員。只讀工單 $ticket 和回執 ${receipt}，不能改程式、工單或審查。只在當前工作樹上測，不准把倉複製出去或在副本裡改檔。按原始驗收點實測，逐點把步驟、實際結果、可複核結構或證據路徑、錯誤及未測項寫入 ${evidence}。禁止假設通過，不代替最終審查。已確認失敗即保留證據。限一次完整測試。
+      python3 "$stage" 取證 "$ticket" --config "$output_config" --auto-approve --max-time 25m "${review_tools[@]}" "${skills[@]}" "你是獨立介面測試員。只讀工單 $ticket 和回執 ${receipt}，不能改程式、工單或審查。${test}按原始驗收點實測，逐點把步驟、實際結果、可複核結構或證據路徑、錯誤及未測項寫入 ${evidence}。禁止假設通過，不代替最終審查。已確認失敗即保留證據。限一次完整測試。
 $check
 $rules
 $device" >>"$log" 2>&1
@@ -257,11 +310,13 @@ $rules"
 - 引用完整實際路徑，不用省略號。逐張對照自檢明細、原始需求與可重現的實測證據。不得忽略有關錯誤或把缺失證據當作通過。編譯失敗或條件未覆蓋不可通過。禁止把明確外部阻塞當成代碼缺陷反覆重派，若確實無法核實首行寫阻塞，列出喚醒條件。
 - 自檢非零不得直接通過。只有獨立對照基線證明與本單無關且全部條件另有實證，才可另列「自檢例外：工單檔名.md 基線命令、結果及替代驗證證據」。自檢例外只用於自檢，不用於驗收點。
 - 驗收點寫明的命令結果（如「verify 0 error」）不符就不能寫通過，不論原因；「0 error」以輸出裡的 error 行數為準，不看退出碼。
-- 只在當前工作樹上驗，不准把倉複製出去或在副本裡改檔代驗，也不採用這樣得出的證據。整倉編譯不過時：不是本單造成的就判「阻塞」並寫喚醒條件（例如「主工作樹 verify 0 error」）；本單自己的改動要動清單外的檔才判「需改工单」。
+- ${look}整倉編譯不過時：不是本單造成的就判「阻塞」並寫喚醒條件（例如「主工作樹 verify 0 error」）；本單自己的改動要動清單外的檔才判「需改工单」。
 - 按工單「驗收點」的編號逐條各寫一行「- 驗收點 n｜通過／不適用／未驗｜證據或理由」，一條不漏、不重號。通過的寫證據檔完整路徑、倉內檔案路徑或反引號包住的命令，引用的檔必須存在；有任何一條未驗就不能判过；「不適用」只用在工單該點寫明「不適用條件」且條件成立時。合驗每張工單一節「## 工單檔名.md」，節內寫這張的逐點行。只對本批做結論。
 - 打回時另起一行寫「打回類型：介面」或「打回類型：邏輯」（間距、顏色、文案、對齊算介面；判斷、狀態、資料錯算邏輯）。
 - 交卷前跑一次 python3 '$quality' lint '$ticket'，它只查結構；有問題就改審查到通過再結束。"
-    python3 "$stage" 驗收 "$ticket" --config "$output_config" --auto-approve --max-time 60m --only-mcp="$mcp" "${skills[@]}" "$review_prompt
+    [ -z "${TICKET_REVIEW_NOTE-}" ] || review_prompt="$review_prompt
+- ${TICKET_REVIEW_NOTE}"
+    python3 "$stage" 驗收 "$ticket" --config "$output_config" --auto-approve --max-time 60m "${review_tools[@]}" "${skills[@]}" "$review_prompt
 $device" >>"$log" 2>&1
     if [ "$?" -ne 0 ] || [ ! -s "$review" ]; then
       printf '審查中斷\n看日志 %s\n' "$log" >"$review"
@@ -269,7 +324,7 @@ $device" >>"$log" 2>&1
       # 結構檢查擋下：同一輪自動補驗一次，只補缺的點；再不過就停，不算程式返工
       problem=$(head -1 "$review")
       printf '結構檢查未過，自動補驗一次：%s\n' "$problem" >>"$log"
-      python3 "$stage" 驗收 "$ticket" --config "$output_config" --auto-approve --max-time 30m --only-mcp="$mcp" "${skills[@]}" "$review_prompt
+      python3 "$stage" 驗收 "$ticket" --config "$output_config" --auto-approve --max-time 30m "${review_tools[@]}" "${skills[@]}" "$review_prompt
 - 這是補驗：上一份審查被結構檢查擋下（${problem}）。已核實的結果沿用，只補缺的驗收點、改正格式，不重做有副作用的操作；整份重寫到 ${review}。
 $device" >>"$log" 2>&1
       if [ "$?" -ne 0 ] || [ ! -s "$review" ]; then

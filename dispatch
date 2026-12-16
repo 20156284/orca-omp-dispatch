@@ -22,7 +22,7 @@ SKILL = 'skill-sets/director/yitiaolong/SKILL.md'
 STATE = OMP / 'orca-dispatch.json'
 FILES = ('dispatch_usage.py item-watch.py omp-stage.py orca-report.sh plan-dispatch.py '
          'plan-group.py plan-run.sh plan-watch.py routing.json ticket-output.yml '
-         'ticket-quality.py ticket-run.sh ticket_seal.py').split()
+         'ticket-quality.py ticket-run.sh ticket_seal.py mobile-check/.claude-plugin/plugin.json mobile-check/.mcp.json').split()
 
 
 def require(ok, message):

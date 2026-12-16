@@ -11,6 +11,18 @@ def normal():
         and t.name.startswith('工單-'))
 if mode=='split':
     sys.exit(0 if normal() else 1)
+if mode=='verify':
+    # 槽位里代替工作区的 verify.mjs：分析这张单从主线分出来之后改过的 dart 文件（已提交、未提交、新文件都算）
+    git=lambda *a:subprocess.run(['git',*a],capture_output=True,text=True).stdout.split('\n')[:-1]
+    base=git('merge-base','main','HEAD')[0]
+    names=sorted({n for n in git('diff','--name-only','--diff-filter=d',base,'--','*.dart')+git('ls-files','--others','--exclude-standard','--','*.dart')
+                  if not re.search(r'\.(g|freezed|gr)\.dart$',n)})
+    if not names:
+        print('本單沒有改動 dart 檔')
+        sys.exit(0)
+    print(f'分析本單改動的 {len(names)} 個 dart 檔：'+'、'.join(names))
+    sdk=root/'.fvm/flutter_sdk/bin/flutter'
+    sys.exit(subprocess.run([str(sdk) if sdk.exists() else 'flutter','analyze',*names]).returncode)
 PATH=re.compile(r'(?:~|/Users)/[^\s`\'"，。；、：（）「」《》\]]+|證據/[^\s`\'"，。；、：（）「」《》\]]+|[\w.-]+/\.tmp/[^\s`\'"，。；、：（）「」《》\]]+')
 def missing_evidence(lines):
     repo=re.search(r'(?m)^- 倉：`(/[^`]+)`',t.read_text())
@@ -34,8 +46,10 @@ def cited(lines):
     repo=re.search(r'(?m)^- 倉：`(/[^`]+)`',t.read_text())
     return bool(repo) and any((Path(repo[1])/p).is_file() for p in re.findall(r'[\w.-]+(?:/[\w.-]+)*\.\w+',text))
 # 逐驗收點結構檢核：只看結構，不看用詞
-# 標題「## 驗收…」，或整行只有「驗收點：」這類標籤；「- 驗收分工：…」這種表頭欄位不算
-POINT_HEAD=re.compile(r'^(?:#{2,4}\s*(?:驗收|验收)[^\n]*|(?:[-*]\s*)?(?:驗收點|验收点|驗收標準|验收标准|驗收|验收)(?:[（(][^）)]*[）)])?)$')
+# 標題「## 驗收…」，或整行只有「驗收點：」這類標籤；「- 驗收分工：…」這種表頭欄位不算；「## 驗收命令」列的是命令，不是驗收點
+POINT_HEAD=re.compile(r'^(?:#{2,4}\s*(?:驗收|验收)(?!命令)[^\n]*|(?:[-*]\s*)?(?:驗收點|验收点|驗收標準|验收标准|驗收|验收)(?:[（(][^）)]*[）)])?)$')
+# 靜態驗收（新線判定改動只有日誌、註釋，或工單標了不上機）時，要上機才能驗的驗收點可以判不適用
+ON_DEVICE=re.compile('上機|上机|真機|真机|模擬器|模拟器|運行時|运行时|執行期|执行期|溢出|overflow',re.I)
 POINT_ITEM=re.compile(r'^\s*(?:[-*•]|\d+[.、)])\s+\S')
 POINT_ROW=re.compile(r'^\s*(?:[-*]\s*)?(?:驗收點|验收点)\s*(\d+)\s*[｜|]\s*(通過|通过|未驗|未验|不適用|不适用)\s*(?:[｜|]\s*(.*))?$')
 VERDICTS=('过','過','打回','阻塞','需改工单','需改工單')
@@ -63,7 +77,8 @@ def structured(ticket_text,review_text):
         extra=sorted({i for i in numbers if not 1<=i<=len(items)})
         if extra:found.append(f'工單沒有驗收點 {extra}')
         loose=sorted({i for i,s,_ in rows if s in ('不適用','不适用') and 1<=i<=len(items)
-                      and not re.search('不適用條件|不适用条件',items[i-1])})
+                      and not re.search('不適用條件|不适用条件',items[i-1])
+                      and not (os.getenv('TICKET_STATIC') and ON_DEVICE.search(items[i-1]))})
         if loose:found.append(f'驗收點 {loose} 工單沒寫不適用條件，不能判不適用')
     blank=sorted({i for i,s,e in rows if s in ('不適用','不适用') and not e.strip()})
     if blank:found.append(f'驗收點 {blank} 判不適用但沒寫本次符合的條件')

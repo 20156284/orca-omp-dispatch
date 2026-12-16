@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""替身 flutter。pub get 只留依賴設定並改動 pubspec.lock；analyze 把 lib 裡含 ERR 的行報成 error，a.dart 含 BREAKB 時報在 b.dart；
+run 照 flutter.seq 一行一次演：ok 寫出 VM 地址後掛著，lost 印斷線後掛著，die 直接退出，late 寫出地址兩秒後才斷線。"""
+import sys
+import time
+from pathlib import Path
+
+if sys.argv[1:3] == ['pub', 'get']:
+    Path('.dart_tool').mkdir(exist_ok=True)
+    Path('.dart_tool/package_config.json').write_text('{}')
+    with open('pubspec.lock', 'a') as lock:
+        lock.write('# pub get\n')
+    sys.exit(0)
+if sys.argv[1] == 'run':
+    script = Path.home().parent / 'flutter.seq'
+    acts = script.read_text().split() if script.exists() else []
+    script.write_text('\n'.join(acts[1:]))
+    act = acts[0] if acts else 'ok'
+    print('Launching lib/main.dart on emulator in debug mode...', flush=True)
+    if act == 'die':
+        sys.exit(1)
+    if act in ('ok', 'late'):
+        Path(next(a for a in sys.argv if a.startswith('--vmservice-out-file=')).split('=', 1)[1]).write_text('ws://127.0.0.1:1/x=/ws')
+        time.sleep(2)
+    if act != 'ok':
+        print('Lost connection to device.', flush=True)
+    time.sleep(600)
+found = [f'  error • 壞掉的一行 • {file}:1:1 • bad_line' for file in sorted(map(str, Path('lib').rglob('*.dart'))) if 'ERR' in Path(file).read_text()]
+if 'BREAKB' in Path('lib/a.dart').read_text():
+    found.append('  error • 被 a.dart 弄壞 • lib/b.dart:1:1 • broken_import')
+print('\n'.join(found))
+print(f'{len(found)} issues found.' if found else 'No issues found!')
+print('分析的檔：' + ' '.join(sys.argv[2:]))
+sys.exit(int(bool(found)))

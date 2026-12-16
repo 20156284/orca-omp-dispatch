@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "marionette": {
+      "type": "stdio",
+      "command": "/bin/sh",
+      "args": [
+        "-c",
+        "exec \"$HOME/fvm/versions/3.50.0/bin/dart\" pub global run marionette_mcp:marionette_mcp --no-native"
+      ]
+    }
+  }
+}

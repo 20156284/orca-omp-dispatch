@@ -1,0 +1,3 @@
+#!/bin/sh
+# 替身 dart：自檢的逐檔 analyze 一律算過，編譯閘由替身 flutter 管
+exit 0

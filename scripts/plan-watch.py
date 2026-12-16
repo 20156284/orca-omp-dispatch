@@ -35,6 +35,7 @@ def stop(file,state):
 WAITING=re.compile(r'排隊：等(?:檔案|同倉同檔)|施工讓路|施工等同倉驗收退場|等待檔案預約|有舊工單或範圍不明')
 WAVE=re.compile(r' (/\S+) 第 \d+ 波 (.*)$')
 STALL_HINT='狀態有 stall 時：派工程序還在跑但卡住了，stall 寫了卡多久和最後一行（「等檔案 X ← 需求」即在等誰）。查清那個需求在做什麼、預計何時輪到，立即在原對話向用戶報一次；不重派、不刪鎖、不停派工。'
+ORPHAN_HINT='狀態有 orphan 時：需求已暫停、事項已關或沒有事項，需求目錄還留在 _tickets，沒有別的巡查會再提醒。讀匯總.md 三選一：已有結論就把需求目錄移進 _archive 並寫歸檔原因.md；還要做就改單續跑；等外部條件就重開事項寫明等誰。不刪本巡查，目錄歸檔或續跑後腳本自己刪。'
 
 def stamp_of(line,now):
     """日志行的时间；只有时分秒的按当天，晚于现在就是昨天。"""
@@ -96,6 +97,17 @@ def check(file):
         return 1
     if time.time()-x['start']<60 or time.time()<x.get('retryAfter',0):
         return 1
+    if x.get('held'):
+        # 暂停后事项开着归待验巡查管；事项关了而需求目录还在，每小时叫醒总监一次；目录归档就收掉
+        if not Path(x['plan']).is_dir():
+            stop(file,x)
+            return 1
+        os.environ['ORCA_AGENT_SESSION_ID']=x.get('chat','')
+        if dispatch_usage.item_open(x['plan']) is not False:
+            return 1
+        x.update(orphan='需求暫停、事項已關或沒有事項，需求目錄還在',retryAfter=time.time()+3600)
+        save(file,x)
+        return 0
     proc=subprocess.run(['/bin/ps','-p',str(x['pid']),'-o','command='],capture_output=True,text=True)
     if proc.returncode==0 and '--run-locked' in proc.stdout and x['plan'] in proc.stdout:
         now=time.time()
@@ -130,17 +142,17 @@ def job_env(env,plan):
 def submit(plan):
     env=os.environ.copy()
     state=None
+    # 一個需求只留一個巡查：續跑前關掉上一輪的（終端續跑也收），免得它盯著舊程序或暫停狀態反覆喚醒總監
+    for old in base.glob('*'):
+        try:
+            x=json.loads(old.read_text())
+        except (OSError,ValueError):
+            continue
+        if x.get('plan')==str(plan):
+            stop(old,x)
     if env.get('ORCA_AGENT_SESSION_ID'):
         chats=call('bot','chats')
         owner=next(c['id'] for c in chats['chats'] if c.get('self'))
-        # 一個需求只留一個巡查：續跑前關掉上一輪的，免得它盯著已退出的舊程序反覆喚醒總監
-        for old in base.glob('*'):
-            try:
-                x=json.loads(old.read_text())
-            except (OSError,ValueError):
-                continue
-            if x.get('plan')==str(plan):
-                stop(old,x)
         try:
             subprocess.run([sys.executable,'-B',str(Path.home()/'.omp/agent/scripts/item-watch.py'),
                             'ensure',owner,chats['bot']],timeout=20,check=True)
@@ -153,7 +165,7 @@ def submit(plan):
         prompt=f'巡查異常 {key}。只讀 ~/.omp/run/plan-patrol/{key} 取得需求路徑與排程 id。檔案不存在或 done 時不動作。核對派工程序、鎖、回執、審查與歸檔，確認非使用者取消。若已完成，接續授權收尾；若有活躍工人不重派。僅在確認全組已退出且安全時續跑原批准需求，否則回報阻塞。不得繞過批准、刪除活躍鎖或重複發版。若狀態有 paused，唯讀查證環境及原事項，明確取消、等人、另有巡查或已完成則停本排程。仍阻塞保留排程。首次阻塞、原因變化、恢復、續跑及完成時，立即向用戶在原對話送可見進度。持續阻塞每小時合併一次，列出事項號、錯誤與時間、已驗、未驗、正在做什麼、下一次檢查。若在 Home 處理群組事項，先核對本人原群組 chat ID，按 orca-report.sh 的做法，用 orca automations create --once --by 指定一分鐘後 --runs-in chat:原群組席位ID，僅發一條合併回報。已在群內直接回答，禁止再次轉送。無法送達改在 Home 回覆。不得只寫事項或用 NO_REPLY 隱藏阻塞。已恢復按技能補解除阻塞證據，核對未驗項與一次性紀錄再只續驗。禁止重派有爭議、三退、需改工單或已有排程接手的項目。確認已接手才停本次巡查。'
         item=call('automations','create','--name','巡查 · '+plan.name[:55]+' · '+key[:6],
                   '--bot',chats['bot'],'--runs-in','chat:'+owner,'--trigger','*/10 * * * *',
-                  '--precheck',command,'--prompt',prompt+STALL_HINT)['automation']
+                  '--precheck',command,'--prompt',prompt+STALL_HINT+ORPHAN_HINT)['automation']
         state=dict(id=item['id'],plan=str(plan),start=time.time(),pid=0,bot=chats['bot'],chat=env['ORCA_AGENT_SESSION_ID'])
         save(file,state)
         env['OMP_ORCA_PATROL']=key
@@ -178,6 +190,9 @@ def update(event):
     state=json.loads(file.read_text())
     if event=='start':
         state['pid']=os.getppid()
+        save(file,state)
+    elif event=='pause':
+        state['held']=time.time()
         save(file,state)
     else:
         stop(file,state)

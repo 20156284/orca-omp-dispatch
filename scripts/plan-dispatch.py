@@ -166,9 +166,6 @@ def process(waves):
     result = subprocess.run([shared / 'orca-report.sh', message])
     if result.returncode:
         print('回報未送達，結果保留在匯總.md', flush=True)
-    elif outcome == '全部工單通過' or (destination / '.orca-事項').exists():
-        # 回报送达就删需求巡查，暂停后由待验巡查接手；事项没建起来时留着巡查兜底
-        subprocess.run([sys.executable,shared/'plan-watch.py','finish'])
     # 暫停時帶上各單結論（阻塞、需改工單…），Bot 看事項就知道卡在哪
     states = [] if outcome == '全部工單通過' else [line[2:] for line in (destination / '匯總.md').read_text().splitlines() if line.startswith('- 工單')]
     # 只有没过的单全是外部阻塞才设等待；要改工单、不同意、打回都是 Bot 该动手，保持进行中
@@ -182,6 +179,9 @@ def process(waves):
     mine = len(((destination / '.orca-事項').read_text() if (destination / '.orca-事項').is_file() else '').split()) > 1
     lead = '外部' if blocked else '' if status == 'done' and mine else '等Bot'
     dispatch_usage.note(destination, '\n'.join([outcome, *states]), status=status, reason='\n'.join([*unpassed, outcome]), lead=lead)
+    if not result.returncode:
+        # 通过就删需求巡查；暂停的留着，事项被关而需求目录还在时由它叫醒总监
+        subprocess.run([sys.executable,shared/'plan-watch.py','finish' if outcome == '全部工單通過' else 'pause'])
 
 
 def release_plan_lock(lock):

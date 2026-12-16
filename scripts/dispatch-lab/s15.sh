@@ -53,6 +53,19 @@ say L4 '{"text":"repo 第 1 波：開始驗收 工單-1.md"}' '{"text":"全部�
 echo "===== L4b Bot 已關掉的事項：續跑暫停不把它重新打開"
 item done 7 L4b
 say L4b '{"text":"暫停 · 第 1 波未通過\n工單-2 · 需改工單","status":"in-progress","lead":"等Bot"}'
+echo "===== L4c 暫停後需求巡查留著：事項開著不叫，已關、沒有事項才叫醒，一小時內不重複，目錄歸檔就收掉"
+mkdir -p "$HOME/.omp/run/plan-patrol"; pkey=00000000000000000000000000000002
+printf '{"id":"auto-2","plan":"%s","start":0,"pid":0,"chat":"lab"}' "$(plan_of L4c)" >"$HOME/.omp/run/plan-patrol/$pkey"
+(cd "$ROOT/scripts" && OMP_ORCA_PATROL=$pkey python3 -B plan-watch.py pause)
+woke() { (cd "$ROOT/scripts"; python3 -B plan-watch.py check $pkey; echo "   $1 → precheck $? $(jq -c '{orphan,done}' "$HOME/.omp/run/plan-patrol/$pkey" 2>/dev/null || echo 狀態檔已刪)"); }
+item waiting 7 L4c; woke 事項等待中
+item done 7 L4c; woke 事項已關
+woke 一小時內再查
+again() { jq -c '.retryAfter=0|del(.orphan)' "$HOME/.omp/run/plan-patrol/$pkey" >"$ROOT/p.json" && mv "$ROOT/p.json" "$HOME/.omp/run/plan-patrol/$pkey"; }
+again
+rm "$(plan_of L4c)/.orca-事項"; woke 沒有事項
+again
+mv "$(plan_of L4c)" "$ROOT/archived-L4c"; woke 目錄已歸檔
 echo "===== L5 工作區沒開：標題不動，Bot 的事項狀態不動（和現行一致）"
 lead_on '["W"]'; item waiting 7 L5
 say L5 '{"text":"repo 第 1 波：施工 工單-1.md","status":"in-progress"}'

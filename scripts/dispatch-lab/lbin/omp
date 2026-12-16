@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""替身 omp（新線用）：不連模型。照 omp-stage.py 的叫法，按需求目錄的 ctl.json 在工作目錄改檔或寫審查，吐 --mode json 事件，留會話檔。"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+args = sys.argv[1:]
+if args[:2] == ['config', 'get']:
+    print(json.dumps({'value': {'task': 'stub/sonnet:medium', 'taskHigh': 'stub/sonnet:high', 'slow': 'stub/opus:high', 'plan': 'stub/opus:medium'}}))
+    sys.exit(0)
+prompt, session = args[-1], args[args.index('--session-id') + 1]
+ticket = Path(re.search(r'工[单單][：\s]+(/\S+?\.md)', prompt)[1])
+control = ticket.parent / 'ctl.json'
+ctl = json.loads(control.read_text()).get(ticket.stem, {})
+last = ticket.read_text().rsplit('\n## ', 1)[-1].split('\n', 1)[0]
+unmerged = subprocess.run(['git', 'diff', '--name-only', '--diff-filter=U'], capture_output=True, text=True).stdout.split()
+kind = (('重驗' if '主線併入了這些檔的改動' in prompt else '驗收') if '你是施工工人' not in prompt else '解衝突' if unmerged
+        else '續做' if '上次施工中断' in prompt else '返工' if '輪打回' in last else '修閘' if '編譯閘' in last else '施工')
+calls, results = [], []
+
+
+def note(what):
+    with (Path.home().parent / 'calls.log').open('a') as out:
+        out.write(f'{time.time():.2f} {ticket.parent.name}/{ticket.stem} {kind} {what} pid={os.getpid()}\n')
+
+
+def emit(**event):
+    if '--mode' in args:
+        print(json.dumps(event, ensure_ascii=False), flush=True)
+
+
+def turn(key):
+    """這張單第幾次走到這裡，從 0 數。"""
+    count = Path(f'{control}.{ticket.stem}.{key}.n')
+    seen = int(count.read_text()) if count.exists() else 0
+    count.write_text(str(seen + 1))
+    return seen
+
+
+def call(name, arguments, ok=True):
+    """記一次工具呼叫和它的結果，會話檔和事件都有。"""
+    emit(type='tool_execution_start', toolName=name, args=arguments)
+    calls.append({'type': 'toolCall', 'id': f'c{len(calls)}', 'name': name, 'arguments': arguments})
+    results.append({'role': 'toolResult', 'toolCallId': f'c{len(calls) - 1}', 'isError': not ok,
+                    'content': [{'type': 'text', 'text': '好了' if ok else 'Error: 失敗'}]})
+    emit(type='tool_execution_end', toolName=name)
+
+
+def edit(file, old, new):
+    call('edit', {'path': file})
+    path = Path(file)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = path.read_text() if path.exists() else ''
+    # 續做時已經改過的不再改
+    if new not in text:
+        path.write_text(text.replace(old, new) if old else text + new)
+
+
+def leave(code):
+    folder = Path.home() / '.omp/agent/sessions/x'
+    folder.mkdir(parents=True, exist_ok=True)
+    rows = [{'role': 'assistant', 'model': args[args.index('--model') + 1], 'usage': {'input': 1, 'output': 1}, 'content': calls}, *results]
+    (folder / f'0_{session}.jsonl').write_text(''.join(json.dumps({'message': row}, ensure_ascii=False) + '\n' for row in rows))
+    emit(type='message_end', message={'role': 'assistant', 'content': [{'type': 'text', 'text': '替身完成'}]})
+    emit(type='agent_end', messages=['整段對話，不該被存下來'])
+    note(f'end {code}')
+    sys.exit(code)
+
+
+note('start')
+# 提示詞裡有沒有帶上：領好的模擬器、槽位的基準換算、等 VM 地址的命令、靜態驗收、先定入口、操作預算
+static = '本單靜態驗收' in prompt
+for mark, text in (('device', '已替这张单领好共用的安卓模拟器'), ('slotrule', 'git diff upstream'), ('apprun', 'omp-stage.py\' app-run'),
+                   ('static', '本單靜態驗收'), ('entry', '上机前先定入口'), ('budget', '操作有预算')):
+    if text in prompt:
+        note(mark)
+emit(type='agent_start')
+emit(type='message_update', delta='逐字增量，不該被存下來')
+real = re.search(r'倉：`(/[^`]+)`', ticket.read_text())[1]
+if ctl.get('touch_real') == kind and not turn('touch'):
+    call('read', {'path': real + '/a.txt'})
+if kind in ('驗收', '重驗'):
+    seen = turn('review')
+    verdicts = ctl.get('review', ['过'])
+    verdict = verdicts[min(seen, len(verdicts) - 1)]
+    if ctl.get('tamper') and not seen:
+        edit('a.txt', '', '審查員亂改\n')
+    for name, arguments, ok in ctl.get('calls', []):
+        call(name, arguments, ok)
+    time.sleep(ctl.get('review_sleep', 0))
+    # 逐點寫結果：靜態驗收時，要上機的驗收點判不適用
+    points = re.findall(r'(?m)^\d+\. (.+)$', ticket.read_text().split('## 驗收點', 1)[1].split('\n## ', 1)[0])
+    rows = ''.join(f'- 驗收點 {number}｜' + ('不適用｜靜態驗收：改動不影響行為\n' if static and re.search('上機|溢出|運行時', text)
+                                          else '通過｜`git diff main...HEAD`\n') for number, text in enumerate(points, 1))
+    body = {'过': rows, '打回': '- a.txt:1 驗收點沒做到\n打回類型：邏輯\n'}.get(verdict, '卡在外部條件\n')
+    Path(re.search(r'(?:把结论写到|審查寫到) (\S+?)[（，]', prompt)[1]).write_text(f'{verdict}\n{body}')
+    leave(0)
+if kind == '解衝突':
+    if ctl.get('resolve', True):
+        for file in unmerged:
+            edit(file, '', '')
+            Path(file).write_text(re.sub(r'(?m)^(<<<<<<<|=======|>>>>>>>).*\n', '', Path(file).read_text()))
+else:
+    for index, change in enumerate(ctl.get('rework' if kind in ('返工', '修閘') else 'edits', [])):
+        edit(*change)
+        # half：改完第一個檔就停住，模擬做到一半被殺
+        if kind == '施工' and ctl.get('half') and not index:
+            note('half')
+            time.sleep(600)
+    if ctl.get('leave'):
+        # 留一个名叫 dart 的程序：stage 带着会话号、工作目录在槽位外；slot 不带会话号、工作目录在槽位里
+        slot = ctl['leave'] == 'slot'
+        (Path.home().parent / f'left-{ctl["leave"]}.pid').write_text(str(subprocess.Popen(
+            [Path.home().parent / 'dart'], cwd=None if slot else Path.home().parent,
+            env={k: v for k, v in os.environ.items() if not (slot and k == 'TICKET_SESSION')},
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True).pid))
+    time.sleep(ctl.get('sleep', 0))
+    if kind == '施工' and ctl.get('fail_first'):
+        leave(1)
+Path(re.search(r'最后把回执写到 (\S+)（', prompt)[1]).write_text('替身回執\n')
+leave(0)

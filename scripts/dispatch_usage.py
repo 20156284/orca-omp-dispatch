@@ -58,6 +58,15 @@ def retitle(number,lead):
     return item
 
 
+def item_open(plan):
+    """这个需求的事项还开着、暂停后有人接得住回 True；没有事项或已关回 False；问不到回 None。"""
+    mark=Path(plan)/'.orca-事項'
+    if not mark.is_file() or not mark.read_text().split():
+        return False
+    got=orca('bot','item','show',mark.read_text().split()[0])
+    return None if got is None else (got.get('item') or {}).get('status') in ('planned','in_progress','waiting','needs_you')
+
+
 def link_patrol(plan):
     """把本批需求巡查挂到事项上，Orca 才认这张事项有东西在跑；挂不上不挡派工。"""
     key=os.environ.get('OMP_ORCA_PATROL')

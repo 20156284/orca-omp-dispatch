@@ -1,12 +1,15 @@
-"""One repository/wave. Take every declared path at once; release each ticket's paths once it is sealed."""
+"""One repository/wave. Each ticket takes all its declared paths at once; its paths are released once it is sealed."""
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 import fcntl
+import fnmatch
 import hashlib
+import itertools
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -72,6 +75,15 @@ def scope(ticket):
 
 def verification(ticket):
     return bool(re.search(r'(?m)^- (?:類型|类型)：(?:驗證|验证)', ticket.read_text().split('\n## 第 ', 1)[0]))
+
+
+def device_line(ticket):
+    return '- 施工上機：是' in ticket.read_text().splitlines()
+
+
+def device_build(ticket):
+    # 驗證單不施工，verify_ignores_device_build 開著時這行不生效
+    return device_line(ticket) and not (verification(ticket) and policy.get('verify_ignores_device_build', True))
 
 
 def ios_lane(tickets):
@@ -153,6 +165,39 @@ def grab(handle, wanted):
 
 
 reserved = {}
+sequence = itertools.count()
+
+
+@contextmanager
+def queue_up(offsets, suffix=''):
+    # 先锁好、写好再改名进队列，别人看到标记时一定锁着；同进程多张单排队靠后缀区分名字
+    folder = locks / (identity + '.queue')
+    folder.mkdir(exist_ok=True)
+    mark = folder / f'{time.time_ns()}-{os.getpid()}{suffix}'
+    draft = locks / f'.queue-{os.getpid()}-{mark.name}'
+    with draft.open('w') as flag:
+        fcntl.flock(flag, fcntl.LOCK_EX)
+        flag.write(json.dumps(dict(v=2, plan=str(plan), offsets=sorted(offsets))))
+        flag.flush()
+        draft.rename(mark)
+        try:
+            yield mark
+        finally:
+            mark.unlink(missing_ok=True)
+
+
+def await_files(handle, mark, wanted, names):
+    """前面没有相交的排队者、且全部拿得到才返回。"""
+    last = None
+    # 卡点变了才查持有者、写一行，不每 5 秒跑 ps、不刷事项
+    while (blocker := ahead(mark.parent, mark, wanted, names) or grab(handle, wanted)):
+        if blocker != last:
+            last = blocker
+            if isinstance(blocker, str):
+                progress('排隊：等檔案 ' + blocker)
+            elif blocker[1]:
+                progress(f'排隊：等檔案 {names[blocker[0]]} ← {owner(blocker[1])}')
+        time.sleep(5)
 
 
 @contextmanager
@@ -165,39 +210,56 @@ def reservation(scopes):
     wanted = {t: {offset(p) for p in paths} for t, paths in scopes.items()}
     names = {offset(p): Path(p).name for paths in scopes.values() for p in paths}
     mine = set().union(*wanted.values())
-    folder = locks / (identity + '.queue')
-    folder.mkdir(exist_ok=True)
-    mark = folder / f'{time.time_ns()}-{os.getpid()}'
-    draft = locks / f'.queue-{os.getpid()}-{mark.name}'
-    with draft.open('w') as flag:
-        # 先锁好、写好再改名进队列，别人看到标记时一定锁着
-        fcntl.flock(flag, fcntl.LOCK_EX)
-        flag.write(json.dumps(dict(v=2, plan=str(plan), offsets=sorted(mine))))
-        flag.flush()
-        draft.rename(mark)
+    with queue_up(mine) as mark:
         handle = (locks / (identity + '.paths')).open('a+b')
         try:
-            last = None
-            # 卡点变了才查持有者、写一行，不每 5 秒跑 ps、不刷事项
-            while (blocker := ahead(folder, mark, mine, names) or grab(handle, mine)):
-                if blocker != last:
-                    last = blocker
-                    if isinstance(blocker, str):
-                        progress('排隊：等檔案 ' + blocker)
-                    elif blocker[1]:
-                        progress(f'排隊：等檔案 {names[blocker[0]]} ← {owner(blocker[1])}')
-                time.sleep(5)
+            await_files(handle, mark, mine, names)
         except BaseException:
             handle.close()
             raise
-        finally:
-            mark.unlink(missing_ok=True)
     with handle:
         reserved.update(handle=handle, tickets=wanted)
         try:
             yield
         finally:
             reserved.clear()
+
+
+@contextmanager
+def group_hold(scopes):
+    # reserve_per_ticket：整组共用一个 fd，每张单各自 claim；没封存的单抱着的锁到本段结束才放
+    wanted = {t: {offset(p) for p in paths} for t, paths in scopes.items() if not verification(t)}
+    with (locks / (identity + '.paths')).open('a+b') as handle:
+        reserved.update(handle=handle, tickets=wanted)
+        try:
+            yield
+        finally:
+            reserved.clear()
+
+
+def claim(ticket, paths):
+    """这张单一次拿齐自己的文件；拿不到就排队，不挡同组别的单。"""
+    wanted = reserved['tickets'].get(ticket)
+    if wanted:
+        with queue_up(wanted, f'-{next(sequence)}') as mark:
+            await_files(reserved['handle'], mark, wanted, {offset(p): Path(p).name for p in paths})
+
+
+baseline_lock = threading.Lock()
+baselined = False
+
+
+def take_baseline(scopes):
+    """施工前的 error 当基准；本组清单内的文件一律不进基准，交出去时这些文件必须没有 error。同组别的单等它记完。"""
+    global baseline, baselined
+    with baseline_lock:
+        if baselined:
+            return
+        baselined = True
+        baseline = analyze()
+        if baseline is not None:
+            ours = {p for paths in scopes.values() for p in paths}
+            baseline = {e for e in baseline if e[0] not in ours}
 
 
 def release(ticket):
@@ -295,18 +357,33 @@ def free(gate):
         return False
 
 
+@contextmanager
+def device_gates(lane, parallel, simulators):
+    with review_slot(lane, lanes if parallel else 1), ExitStack() as held:
+        # 同一台 iOS 模擬器跨倉也一次只給一張單
+        for udid in simulators or ():
+            fcntl.flock(held.enter_context((locks / f'sim-{udid}.device').open('a+b')), fcntl.LOCK_EX)
+        yield
+
+
 def reader_env():
     # 複核、抽查、診斷、顧問也是工單會話：同樣不讀圖
     return dict(os.environ, TICKET_WORKER='1', SAFE_MOBILE_CONFIG=os.devnull, PYTHONDONTWRITEBYTECODE='1')
 
 
-def run(ticket, mode, paths=()):
-    env = os.environ.copy()
+class RunFailed(RuntimeError):
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
+def run(ticket, mode, paths=(), extra=None):
+    env = dict(os.environ, **(extra or {}))
     env['TICKET_SCOPE'] = json.dumps(sorted(paths), ensure_ascii=False)
     result = subprocess.run([runner, '--sync', mode, ticket], env=env,
                             stdout=subprocess.PIPE, text=True)
     if result.returncode:
-        raise RuntimeError(f'{ticket.name} {mode} 中斷，退出碼 {result.returncode}')
+        raise RunFailed(f'{ticket.name} {mode} 中斷，退出碼 {result.returncode}', result.returncode)
     return result.stdout.strip()
 
 
@@ -517,7 +594,7 @@ def disputed(ticket):
     return ticket_seal.open_dispute(ticket)
 
 
-def second_look(ticket, check):
+def second_look(ticket, check, where):
     """通過後：高風險必做 Fable 複核，其餘按比例 Opus High 抽查。看不到審查結論，回「不同意」就暫停待核。
     結論記在 .加驗-工單名.json 並綁進封存；同一次驗收已同意的不重跑，不同意的續跑也不會放行。"""
     if not route_file(ticket).exists():
@@ -548,12 +625,16 @@ def second_look(ticket, check):
         report = plan / f'{stage}-{ticket.name}'
         prompt = (f'只讀{stage}。工單 {ticket}；送驗 diff {plan / "證據" / ticket.stem / "送驗.diff"}；'
                   f'證據目錄 {plan / "證據" / ticket.stem}。不看別人的審查結論，按原需求逐條核對實作和證據。'
+                  + (f'你在封版副本 {where} 裡：回執、證據、diff 裡出現的真倉路徑 {repo} 一律換成副本再讀。' if where != repo else '')
+                  +
+                  '「不同意」只限：驗收點沒做到、功能錯誤、溢出或運行時報錯、安全問題；'
+                  '注釋、文檔、證據整理、命名這類不影響運行的寫在「建議」，首行仍寫「同意」。'
                   '第一行只寫「同意」或「不同意」，之後列依據；不寫檔。')
         log(f'通過後{stage} {ticket.name}')
         result = subprocess.run([sys.executable, '-B', runner.with_name('omp-stage.py'), stage, ticket,
                                  '--config', runner.with_name('ticket-output.yml'), '--max-time', '20m',
                                  '--tools', 'read,grep,glob', '--only-mcp=none', '--no-title', prompt],
-                                cwd=repo, stdout=subprocess.PIPE, text=True, env=reader_env())
+                                cwd=where, stdout=subprocess.PIPE, text=True, env=reader_env())
         text = result.stdout.strip()
         report.write_text(text + '\n')
         if result.returncode or not text:
@@ -569,8 +650,8 @@ def second_look(ticket, check):
             raise RuntimeError(f'{ticket.name} {stage}不同意，等負責人決定，見 {report.name}')
 
 
-def finish(ticket, check, paths):
-    second_look(ticket, check)
+def finish(ticket, check, paths, where=repo):
+    second_look(ticket, check, where)
     ticket_seal.seal(ticket, check, paths)
     checkpoint(ticket).unlink(missing_ok=True)
     release(ticket)
@@ -619,6 +700,9 @@ def compile_gate(tickets, scopes):
 
 def previous(ticket):
     """上次驗收之後工單、回執和審查都沒動：判「过」的只重跑本地檢核，其餘不原樣重派。"""
+    # 验收没在派工程序眼皮下收尾（程序中途被杀，审查员成了孤儿继续读活的工作树）：它写下的结论不能沿用
+    if (plan / ('.驗收中-' + ticket.name)).exists():
+        return None
     review = review_of(ticket)
     # 封存過又失效，代表通過後檔案有變，必須重新驗收
     if ticket_seal.seal_file(ticket).exists() or not review.is_file() or not ticket_seal.unchanged_since_review(ticket):
@@ -714,6 +798,10 @@ def execute():
             if prior == '过':
                 log('沿用上次驗收結論，本地檢核通過 ' + ticket.name)
                 try:
+                    # 合驗成員的審查檔寫著「見 合驗-….md」，帳本行在那一張名下
+                    joint = re.search(r'見 (合驗-\S+\.md)', review_of(ticket).read_text())
+                    if refused := dart_gate(plan / joint[1] if joint else ticket, [ticket]):
+                        raise RuntimeError(refused)
                     finish(ticket, ticket, scopes[ticket])
                 except RuntimeError as error:
                     stuck.append(str(error))
@@ -726,7 +814,7 @@ def execute():
             if stuck:
                 raise RuntimeError('；'.join(stuck))
             return
-    device = [t for t in tickets if '- 施工上機：是' in t.read_text().splitlines()]
+    device = [t for t in tickets if device_build(t)]
     if device and len(tickets) > 1:
         raise ValueError('施工上機的工單需單獨排波：' + device[0].name)
     if '--check' in sys.argv[3:]:
@@ -734,6 +822,8 @@ def execute():
         for ticket, paths in scopes.items():
             if verification(ticket):
                 print(f'  {ticket.name} 只驗不施工')
+                if device_line(ticket) and not device_build(ticket):
+                    print(f'  {ticket.name} 驗證單不施工，「施工上機：是」不生效，請刪掉這行')
             for path in sorted(paths):
                 if key(path) in owners:
                     print(f'  依序施工 {owners[key(path)]} → {ticket.name} 共用 {path}')
@@ -747,30 +837,31 @@ def execute():
                         print(f'  {Path(path).name} 現在被 {owner(pid)} 抱著，會排在它後面')
         return
     progress("排隊：等同倉同檔的單做完，工單 " + "、".join(t.name for t in tickets))
-    global baseline
     # 只预约这轮真要跑的单；停在需改工单、阻塞、不同意的单不占文件
     scopes = {t: scopes[t] for t in tickets}
-    with reservation(scopes):
-        # 每轮开工前的文件哈希记进账本，封存时带上，供核对是从哪个版本接手的（施工上机单也记）
-        for ticket in tickets:
-            if not verification(ticket):
-                ticket_seal.started(ticket, scopes[ticket])
-        # 施工前的 error 当基准；本组清单内的文件一律不进基准，交出去时这些文件必须没有 error
-        if not device and any(not verification(t) for t in tickets):
-            baseline = analyze()
-            if baseline is not None:
-                ours = {p for paths in scopes.values() for p in paths}
-                baseline = {e for e in baseline if e[0] not in ours}
-        paths = [key(path) for group in scopes.values() for path in group]
-        if len(tickets)>1 and all(scopes.values()) and len(paths)==len(set(paths)):
-            rolling(scopes)
-        else:
-            verify(tickets,scopes,device)
+    paths = [key(path) for group in scopes.values() for path in group]
+    rolls = len(tickets)>1 and all(scopes.values()) and len(paths)==len(set(paths))
+    if rolls and policy.get('reserve_per_ticket', True):
+        # 每张单各拿各的文件：拿到的先施工，被挡的排队，不拖住同组别的单
+        with group_hold(scopes):
+            rolling(scopes, True)
+    else:
+        with reservation(scopes):
+            # 每轮开工前的文件哈希记进账本，封存时带上，供核对是从哪个版本接手的（施工上机单也记）
+            for ticket in tickets:
+                if not verification(ticket):
+                    ticket_seal.started(ticket, scopes[ticket])
+            if not device and any(not verification(t) for t in tickets):
+                take_baseline(scopes)
+            if rolls:
+                rolling(scopes)
+            else:
+                verify(tickets,scopes,device)
     if stuck:
         raise RuntimeError('；'.join(stuck))
 
 
-def rolling(scopes):
+def rolling(scopes, per_ticket=False):
     immediate = (plan / '.plan.lock/flow-v2').is_file()
     ready = []
     errors = []
@@ -786,9 +877,24 @@ def rolling(scopes):
             draining[0] = False
         if batch:
             log('即時排入驗收 ' + '、'.join(t.name for t in batch))
-            verify(batch, scopes, [], True, False)
+            review(batch, False)
+
+    def review(batch, early):
+        try:
+            verify(batch, scopes, [], True, early)
+        except Exception:
+            # 停下的單不會再施工：單張預約下立刻放掉它還抱著的檔，別讓別的需求等到整組結束
+            if per_ticket:
+                for t in batch:
+                    release(t)
+            raise
     with ThreadPoolExecutor(max_workers=len(tickets)) as pool:
         def produce(t):
+            if per_ticket:
+                claim(t, scopes[t])
+                if not verification(t):
+                    ticket_seal.started(t, scopes[t])
+                    take_baseline(scopes)
             with phase(False):
                 if not reusable(t,scopes[t]):
                     write_one(t,scopes[t])
@@ -805,6 +911,8 @@ def rolling(scopes):
                         with guard:
                             ready.append(t)
                     except Exception as exc:
+                        if per_ticket:
+                            release(t)
                         errors.append(exc)
                 if immediate:
                     with guard:
@@ -817,7 +925,7 @@ def rolling(scopes):
                     if ready:
                         batch=sorted(ready)
                         log(('即時排入驗收 ' if immediate else '巡查送驗 ')+ '、'.join(t.name for t in batch))
-                        reviews.append(queue.submit(verify,batch,scopes,[],True,bool(jobs) and not immediate))
+                        reviews.append(queue.submit(review,batch,bool(jobs) and not immediate))
                         ready.clear()
                     deadline=time.monotonic()+900
             for job in reviews:
@@ -829,7 +937,181 @@ def rolling(scopes):
         raise RuntimeError('；'.join(map(str,errors)))
 
 
+hashes = {}
+
+
+def excluded(name):
+    """review_tree_excludes 的 rsync 寫法（可帶萬用字元）：/x 錨在倉根，x/ 是任何位置名叫 x 的目錄或檔。"""
+    parts = name.split('/')
+    for pattern in policy.get('review_tree_excludes', []):
+        stem = pattern.strip('/')
+        if pattern.startswith('/'):
+            if any(fnmatch.fnmatchcase('/'.join(parts[:i]), stem) for i in range(1, len(parts) + 1)):
+                return True
+        elif any(fnmatch.fnmatchcase(part, stem) for part in parts):
+            return True
+    return False
+
+
+def tree_names(root):
+    """副本裡要比的檔：git 認得的、未追蹤的、被忽略的（config.json、.env 之類）；產出目錄和 flutter 工具自己寫的檔不算。"""
+    found = set()
+    for extra in (['--cached', '--others', '--exclude-standard'], ['--others', '--ignored', '--exclude-standard', '--directory']):
+        listing = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', *extra], capture_output=True)
+        if listing.returncode:
+            return None
+        for name in filter(None, listing.stdout.decode(errors='replace').split('\0')):
+            if excluded(name.rstrip('/')):
+                continue
+            if name.endswith('/'):
+                for folder, dirs, files in os.walk(root / name):
+                    dirs[:] = [d for d in dirs if not excluded(str((Path(folder) / d).relative_to(root)))]
+                    found.update(str((Path(folder) / f).relative_to(root)) for f in files)
+            else:
+                found.add(name)
+    return sorted(n for n in found if not excluded(n))
+
+
+def tree_listing(root):
+    """副本的內容清單 {檔: 雜湊}；(mtime, 大小) 沒變的沿用上次雜湊，所以生成檔被重寫成同樣內容不算改。"""
+    names = tree_names(root)
+    if names is None:
+        return None
+    listing = {}
+    for name in names:
+        try:
+            seen = (root / name).lstat()
+        except OSError:
+            listing[name] = None
+            continue
+        sig = (seen.st_mtime_ns, seen.st_size)
+        known = hashes.get((root, name))
+        if not known or known[0] != sig:
+            digest = hashlib.sha1()
+            try:
+                with (root / name).open('rb') as stream:
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                        digest.update(chunk)
+                known = hashes[(root, name)] = (sig, digest.hexdigest())
+            except OSError:
+                known = (sig, None)
+        listing[name] = known[1]
+    return listing
+
+
+def sync_scope(tree, paths):
+    """本批清單檔逐檔比內容：同大小又同 mtime 的改動 rsync 會漏；不同就覆寫，仍不同回 False。"""
+    def sha(file):
+        return hashlib.sha1(file.read_bytes()).hexdigest() if file.is_file() else None
+    for path in paths:
+        live = Path(path)
+        copy = tree / live.relative_to(repo)
+        if sha(live) == sha(copy):
+            continue
+        if live.is_file():
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(live, copy)
+        else:
+            copy.unlink(missing_ok=True)
+        if sha(live) != sha(copy):
+            return False
+    return True
+
+
+def sync_tree(tree):
+    """活倉同步到副本：首次整倉克隆，之後 rsync；再跑一次 dry-run 輸出為空才算封版（最多 3 次）。"""
+    ready = tree.with_name(tree.name + '.ready')
+    if not ready.exists():
+        shutil.rmtree(tree, ignore_errors=True)
+        tree.parent.mkdir(parents=True, exist_ok=True)
+        # -p 保留 mtime：不保留的话副本里 pubspec.yaml 比 lock 新，flutter 会重跑 pub get 改 lock
+        if subprocess.run(['cp', '-cRp', str(repo), str(tree)], capture_output=True).returncode:
+            return False
+        ready.touch()
+    base = ['rsync', '-a', '--delete', *(f'--exclude={p}' for p in policy.get('review_tree_excludes', []))]
+    for _ in range(3):
+        # 24：傳輸中有檔消失（flutter 的暫存檔），不算失敗，下面的 dry-run 會再核一次
+        if subprocess.run([*base, f'{repo}/', f'{tree}/'], capture_output=True).returncode not in (0, 24):
+            return False
+        dry = subprocess.run([*base, '-n', '-i', f'{repo}/', f'{tree}/'], capture_output=True, text=True)
+        if dry.returncode not in (0, 24):
+            return False
+        if not dry.stdout.strip():
+            return True
+    return False
+
+
+def take_tree(trees):
+    """領一棵空著的副本樹，樹鎖抱到 trees 關閉；沒有空樹回 None（走現行流程，不等）。"""
+    for i in range(lanes + 1):
+        gate = (locks / f'{identity}.tree.{i}').open('a+b')
+        # 放在真倉的兄弟位置：同級目錄的 path 依賴（../video_player）在副本裡照樣解析得到
+        tree = repo.parent / f'.review-{repo.name}-{identity[:8]}-{i}'
+        owner = tree.with_name(tree.name + '.owner')
+        try:
+            fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # 上一位審查員的工單鎖還在：它是被殺的程序留下的孤兒，還在樹裡讀，不碰這棵
+            if owner.is_file() and Path(owner.read_text()).exists():
+                raise BlockingIOError
+        except BlockingIOError:
+            gate.close()
+            continue
+        trees.enter_context(gate)
+        return tree
+    return None
+
+
+def touched_real(check, since):
+    """本場驗收、取證會話對真倉絕對路徑的工具呼叫數；讀不出來當作碰過。"""
+    count = subprocess.run([sys.executable, '-B', runner.with_name('omp-stage.py'), 'real-touch', check, str(since)],
+                           capture_output=True, text=True).stdout.strip()
+    return int(count) if count.isdigit() else 1
+
+
+def dart_gate(check, members):
+    """Flutter 上机单的 Dart MCP 证据：缺就记日志，dart_mcp_required 开着才挡封存（回要停下的原因）。合验的帐本行记在合验单名下。"""
+    proof = subprocess.run([sys.executable, '-B', runner.with_name('omp-stage.py'), 'dart-check', check],
+                           cwd=repo, capture_output=True, text=True)
+    if not proof.stdout.startswith('缺'):
+        return None
+    log(f'{check.name} Dart MCP {proof.stdout.strip()}')
+    if proof.returncode:
+        for t in {check, *members}:
+            review_of(t).write_text(f'核對中：Dart MCP 證據不足（{proof.stdout.strip()}），請連上本單 App 補驗。')
+        return f'{check.name} Dart MCP 證據不足，{proof.stdout.strip()}'
+    return None
+
+
+def unsettled(check, tickets):
+    """驗收開始：每張單一個標記，驗收在本程序裡收尾才刪；程序中途被中斷時 previous() 憑它不沿用審查員寫下的結論。"""
+    for t in {check, *tickets}:
+        (plan / ('.驗收中-' + t.name)).touch()
+
+
+def settled(check, tickets):
+    for t in {check, *tickets}:
+        (plan / ('.驗收中-' + t.name)).unlink(missing_ok=True)
+
+
+def watched(check, tickets, *args, extra=None):
+    """跑驗收並留標記；驗收在本程序裡出錯收場也算看著它結束，標記不留。"""
+    unsettled(check, tickets)
+    try:
+        return run(check, *args, extra=extra)
+    except Exception as error:
+        # 退出碼 3 是工單鎖被孤兒審查員抱著：它之後寫下的結論沒人看著，標記要留
+        if getattr(error, 'code', None) != 3:
+            settled(check, tickets)
+        raise
+
+
 def verify(tickets,scopes,device,written=False,early=False):
+    # 副本樹的鎖抱到本批收尾（含高風險複核）才放
+    with ExitStack() as trees:
+        verify_rounds(trees, tickets, scopes, device, written, early)
+
+
+def verify_rounds(trees, tickets, scopes, device, written, early):
     pending = tickets
     # 打回次數存在路由檔，續跑接著算；負責人改過工單（不是腳本自己追加的打回段）就歸零
     failures, gated = {}, {}
@@ -861,6 +1143,78 @@ def verify(tickets,scopes,device,written=False,early=False):
     if not tickets:
         stop()
     check = review_ticket(tickets)
+    def gate_pass(attempt):
+        """閘內：送驗前核對和編譯閘；退回施工時回要重做的單，沒事回 None。"""
+        if written and not all(reusable(t,scopes[t]) for t in tickets):
+            raise RuntimeError('送驗前檔案或回執已變，暫停核對')
+        # 编译闸：iOS 道外别人可能正在施工，iOS 道、上机施工、early 都不跑
+        own, foreign = compile_gate(tickets, scopes) if not (early or lane or device) else ({}, [])
+        if foreign:
+            stop('編譯閘：施工後新增 error 落在清單外、也沒有別的需求在改：'
+                 + '、'.join(str(Path(f).relative_to(repo)) for f in foreign) + '，不開審查員')
+        if not own:
+            return None
+        found = '；'.join(f'{t.name} 新增 {len(errors)} 個 error' for t, errors in own.items())
+        for ticket in own:
+            gated[ticket] += 1
+            if route_file(ticket).exists():
+                state = load_route(ticket)
+                state['gate'] = gated[ticket]
+                save_route(ticket, state)
+        if attempt == 3 or any(gated[t] >= 3 for t in own):
+            stop(f'編譯閘第 {max(gated[t] for t in own)} 次擋下（{found}），停下由負責人查因')
+        # 退回施工不算打回；追记后同步路由文件的工单哈希，续跑不会把计数归零
+        for ticket, errors in own.items():
+            with ticket.open('a') as dest:
+                dest.write(f'\n## 第 {attempt} 輪編譯閘退回，只修本單範圍（不算打回）\n'
+                           + ''.join(f'- {Path(f).name}：{msg}（{code}）\n' for f, code, msg in sorted(errors)))
+            checkpoint(ticket).unlink(missing_ok=True)
+            if route_file(ticket).exists():
+                state = load_route(ticket)
+                state['rejects_sha'] = ticket_seal.digest(ticket)
+                save_route(ticket, state)
+        progress('編譯閘退回施工：' + found)
+        return list(own)
+
+    def sealed_pass(attempt):
+        """封版副本驗收：phase 只在同步封版那幾秒；回 ('rework', 要重做的單, None)、('verdict', 結論, 副本樹)，
+        領不到樹、同步失敗、驗後核對不過回 ('fallback', None, None) 改走活倉。"""
+        tree = take_tree(trees)
+        if tree is None:
+            return 'fallback', None, None
+        with phase(not early, lane, parallel):
+            if (back := gate_pass(attempt)) is not None:
+                return 'rework', back, None
+            # rsync 只看大小和 mtime：本批清單檔另外逐檔比內容，不同就覆寫
+            sealed = (sync_tree(tree) and sync_scope(tree, [p for t in tickets if not verification(t) for p in scopes[t]])
+                      and tree_listing(tree))
+            if not sealed:
+                log('封版副本同步失敗，退回活倉驗收')
+                return 'fallback', None, None
+            tree.with_name(tree.name + '.owner').write_text(str(plan / ('.' + check.stem + '.lock')))
+            unsettled(check, tickets)
+        progress(f'開始驗收（封版副本 {tree.name}） ' + '、'.join(t.name for t in tickets))
+        began = time.time()
+        def tampered():
+            # 審查員改了副本、或會話碰過真倉路徑：結論作廢
+            if tree_listing(tree) == sealed and not touched_real(check, began):
+                return False
+            for t in {check, *tickets}:
+                review_of(t).write_text('核對中：封版副本被改動或驗收會話碰了真倉路徑，結論作廢，請重新核對。')
+            return True
+        try:
+            with device_gates(lane, parallel, simulators):
+                verdict = watched(check, tickets, review_mode,
+                                  extra=dict(TICKET_REVIEW_TREE=str(tree), TICKET_REAL_REPO=str(repo)))
+        except Exception:
+            # 驗收出錯收場也先核對：不過就把審查檔改成「核對中」，免得續跑沿用它
+            tampered()
+            raise
+        if tampered():
+            log('封版副本驗後核對不過，結論作廢，退回活倉重驗')
+            return 'fallback', None, None
+        return 'verdict', verdict, tree
+
     for attempt in range(1, 4):
         if not device and (not written or attempt>1) and pending:
             write_batch(pending, scopes)
@@ -871,72 +1225,66 @@ def verify(tickets,scopes,device,written=False,early=False):
         lane = '' if simulators is None else '.ios'
         # 施工上機會寫檔，仍獨佔；其餘安卓驗收按 routing.json 的 review_lanes 同倉並行
         parallel = not lane and not device and lanes > 1
-        with phase(not early, lane, parallel), review_slot(lane, lanes if parallel else 1), ExitStack() as held:
-            # 同一台 iOS 模擬器跨倉也一次只給一張單
-            for udid in simulators or ():
-                fcntl.flock(held.enter_context((locks / f'sim-{udid}.device').open('a+b')), fcntl.LOCK_EX)
-            if written and not all(reusable(t,scopes[t]) for t in tickets):
-                raise RuntimeError('送驗前檔案或回執已變，暫停核對')
-            # 编译闸：iOS 道外别人可能正在施工，iOS 道、上机施工、early 都不跑
-            own, foreign = compile_gate(tickets, scopes) if not (early or lane or device) else ({}, [])
-            if foreign:
-                stop('編譯閘：施工後新增 error 落在清單外、也沒有別的需求在改：'
-                     + '、'.join(str(Path(f).relative_to(repo)) for f in foreign) + '，不開審查員')
-            if own:
-                found = '；'.join(f'{t.name} 新增 {len(errors)} 個 error' for t, errors in own.items())
-                for ticket in own:
-                    gated[ticket] += 1
-                    if route_file(ticket).exists():
-                        state = load_route(ticket)
-                        state['gate'] = gated[ticket]
-                        save_route(ticket, state)
-                if attempt == 3 or any(gated[t] >= 3 for t in own):
-                    stop(f'編譯閘第 {max(gated[t] for t in own)} 次擋下（{found}），停下由負責人查因')
-                # 退回施工不算打回；追记后同步路由文件的工单哈希，续跑不会把计数归零
-                for ticket, errors in own.items():
-                    with ticket.open('a') as dest:
-                        dest.write(f'\n## 第 {attempt} 輪編譯閘退回，只修本單範圍（不算打回）\n'
-                                   + ''.join(f'- {Path(f).name}：{msg}（{code}）\n' for f, code, msg in sorted(errors)))
-                    checkpoint(ticket).unlink(missing_ok=True)
-                    if route_file(ticket).exists():
-                        state = load_route(ticket)
-                        state['rejects_sha'] = ticket_seal.digest(ticket)
-                        save_route(ticket, state)
-                progress('編譯閘退回施工：' + found)
-                pending = list(own)
-                continue
-            progress('開始驗收 ' + '、'.join(t.name for t in tickets))
-            if device:
-                # Keep the exclusive device phase, but reuse completed work on a verified resume.
-                if reusable(check, scopes[check]):
-                    log('上機施工已完成，沿用回執只重驗 ' + check.name)
-                    verdict = run(check, '--single-review')
-                elif checkpoint(check).exists() and not ticket_changed(check):
-                    # 工單沒改、只是清單內檔案或回執有變：不重複上機施工，交驗收員核對
-                    log('上機施工後清單內檔案有變，工單沒改，只重驗 ' + check.name)
-                    verdict = run(check, '--single-review')
+        review_mode = '--review-only' if len(tickets) > 1 else '--single-review'
+        trees.close()
+        # sealed_review 的工作區：安卓（非 iOS 道、非上機施工、非 early）驗收讀封版副本，不抱著 phase 驗
+        sealed = (sealed_pass(attempt) if workspace in policy.get('sealed_review', []) and not (early or lane or device)
+                  else ('fallback', None, None))
+        if sealed[0] != 'verdict':
+            trees.close()
+        if sealed[0] == 'rework':
+            pending = sealed[1]
+            continue
+        where = repo
+        if sealed[0] == 'verdict':
+            verdict, where = sealed[1], sealed[2]
+        else:
+            with phase(not early, lane, parallel), device_gates(lane, parallel, simulators):
+                if (back := gate_pass(attempt)) is not None:
+                    pending = back
+                    continue
+                progress('開始驗收 ' + '、'.join(t.name for t in tickets))
+                if device:
+                    # Keep the exclusive device phase, but reuse completed work on a verified resume.
+                    if reusable(check, scopes[check]):
+                        log('上機施工已完成，沿用回執只重驗 ' + check.name)
+                        verdict = watched(check, tickets, '--single-review')
+                    elif checkpoint(check).exists() and not ticket_changed(check):
+                        # 工單沒改、只是清單內檔案或回執有變：不重複上機施工，交驗收員核對
+                        log('上機施工後清單內檔案有變，工單沒改，只重驗 ' + check.name)
+                        verdict = watched(check, tickets, '--single-review')
+                    else:
+                        checkpoint(check).unlink(missing_ok=True)
+                        verdict = watched(check, tickets, '--with-device', scopes[check])
+                    if verdict.startswith('阻塞') and ticket_seal.unchanged_since_review(check):
+                        state = fingerprint(check, scopes[check])
+                        if state:
+                            checkpoint(check).write_text(state)
                 else:
-                    checkpoint(check).unlink(missing_ok=True)
-                    verdict = run(check, '--with-device', scopes[check])
-                if verdict.startswith('阻塞') and ticket_seal.unchanged_since_review(check):
-                    state = fingerprint(check, scopes[check])
-                    if state:
-                        checkpoint(check).write_text(state)
-            else:
-                verdict = run(check, '--review-only' if len(tickets) > 1 else '--single-review')
+                    verdict = watched(check, tickets, review_mode)
         progress(f'第 {attempt} 輪驗收結論「{verdict}」：' + '、'.join(t.name for t in tickets))
         if written and not all(reusable(t,scopes[t]) for t in tickets):
             for t in tickets:
                 review_of(t).write_text('核對中：驗收期間檔案或回執已變，請重新核對。')
+            settled(check, tickets)
             raise RuntimeError('驗收期間檔案或回執已變')
+        if verdict not in ('过', '過'):
+            # 不通過的結論由本程序接手處理，標記可刪；樹鎖也不必再抱
+            settled(check, tickets)
+            trees.close()
+        else:
+            # 判過後、封存前被殺，續跑不能直接沿用這個「过」；本批正常收場（含封存出錯停下）才刪標記
+            trees.callback(settled, check, tickets)
         if verdict in ('过', '過'):
+            if refused := dart_gate(check, tickets):
+                stop(refused)
             if len(tickets) > 1:
                 for ticket in tickets:
                     review_of(ticket).write_text(f'过\n合驗通過，見 {review_of(check).name}\n')
             argued = []
             for ticket in tickets:
                 try:
-                    finish(ticket, check, scopes[ticket])
+                    finish(ticket, check, scopes[ticket], where)
                 except RuntimeError as error:
                     argued.append(str(error))
             if argued or halted:

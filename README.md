@@ -4,6 +4,8 @@ Orca × OMP 多專案並行派工腳本：把一個改代碼的需求拆成工�
 
 > **English summary** — Shell/Python scripts that turn a code-change request into tickets, dispatch them to OMP coding agents in parallel (conflicting files run in order, independent modules in parallel), have an independent reviewer session verify every numbered acceptance point with evidence, and seal each passing ticket to the exact version that was reviewed. Built for an [Orca](https://github.com/stablyai/orca)-managed multi-repo setup; tickets and prompts are in Chinese.
 
+[操作架構圖、MCP 分工與換機手冊](docs/operations.html)　含雙 MCP 驗收、套件路徑、更新回退及 APKSim 實驗記錄。
+
 ## 設計重點
 
 - 準確優先：通過只認獨立驗收加可核對的證據，施工方說做完不算數。
