@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="dispatch-diagram" viewBox="0 0 1080 770" width="1080" height="770" role="img" aria-labelledby="a-title a-desc">
+  <title id="a-title">Orca × OMP 多專案並行架構圖</title>
+  <desc id="a-desc">Orca 負責 Bot 拆單。派工程式為每個原倉安排對應的影子倉。OMP 代理在獨立工作目錄並行實作，逐單驗收後合併並寫回各自的原倉。進度、阻塞和結果回報原對話。</desc>
+  <defs>
+    <marker id="a-tip" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#506a78"/></marker>
+    <marker id="a-back" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#a54b13"/></marker>
+    <style>
+      .dispatch-diagram{font:20px system-ui,"PingFang TC","Microsoft JhengHei",sans-serif;fill:#162f3b}
+      .dispatch-diagram .caption{font-size:18px;fill:#385360}
+      .dispatch-diagram .down{stroke:#506a78;stroke-width:2.6;fill:none;stroke-linejoin:round}
+      .dispatch-diagram .feedback{stroke:#a54b13;stroke-width:2.7;fill:none;stroke-dasharray:7 6;stroke-linejoin:round}
+    </style>
+  </defs>
+  <rect width="1080" height="770" rx="20" fill="#f6f9fa"/>
+  <rect x="22" y="18" width="880" height="77" rx="13" fill="#123545"/>
+  <g transform="translate(50 40)" stroke="#99ead5" stroke-width="2.6" fill="none" stroke-linejoin="round">
+    <path d="M4 1h29q4 0 4 4v17q0 4-4 4H17L7 34v-8H4q-4 0-4-4V5q0-4 4-4Z"/>
+    <path d="M8 10h21M8 17h14"/>
+  </g>
+  <text x="110" y="65" fill="white" font-size="25" font-weight="700">Orca · 負責 Bot</text>
+  <text x="365" y="64" fill="#def5ef">接收需求、拆分工單、確認驗收條件</text>
+  <path class="down" d="M462 95v28" marker-end="url(#a-tip)"/>
+  <rect x="22" y="128" width="880" height="75" rx="13" fill="white" stroke="#bed1d8" stroke-width="1.5"/>
+  <g transform="translate(51 149)" stroke="#356779" fill="none" stroke-width="2.5">
+    <rect x="12" y="0" width="13" height="10" rx="2"/><path d="M18.5 10v7H5v7m13.5-7H32v7"/>
+    <rect x="0" y="24" width="10" height="9" rx="2"/><rect x="27" y="24" width="10" height="9" rx="2"/>
+  </g>
+  <text x="110" y="174" font-size="24" font-weight="700">派工程式</text>
+  <text x="365" y="173">按倉庫分配工單，檢查依賴與可用資源</text>
+  <path class="down" d="M462 203v19H234.5v18" marker-end="url(#a-tip)"/><path class="down" d="M462 222h227.5v18" marker-end="url(#a-tip)"/>
+  <g transform="translate(22 245)">
+    <rect width="425" height="380" rx="18" fill="#e6f5ef" stroke="#a1d6c7" stroke-width="1.5"/>
+    <text x="22" y="38" font-size="23" fill="#006b59" font-weight="700">原倉 A　→　影子倉 A</text>
+    <text x="22" y="68" class="caption">每張執行中的工單使用獨立工作目錄</text>
+    <g text-anchor="middle">
+      <rect x="20" y="91" width="174" height="64" rx="10" fill="white" stroke="#a1d6c7" stroke-width="1.5"/>
+      <rect x="231" y="91" width="174" height="64" rx="10" fill="white" stroke="#a1d6c7" stroke-width="1.5"/>
+      <text x="107" y="131" font-weight="650" fill="#006b59">OMP 代理 A1</text>
+      <text x="318" y="131" font-weight="650" fill="#006b59">OMP 代理 A2</text>
+      <text x="212.5" y="131" fill="#006b59" font-weight="650">∥</text>
+      <path class="down" d="M107 155v29" marker-end="url(#a-tip)"/><path class="down" d="M318 155v29" marker-end="url(#a-tip)"/>
+      <rect x="20" y="190" width="385" height="73" rx="10" fill="white" stroke="#a1d6c7" stroke-width="1.5"/>
+      <text x="212.5" y="219" font-weight="700">OMP 獨立驗收</text>
+      <text x="212.5" y="247" class="caption">逐單核對證據，按需要複核</text>
+      <path class="down" d="M212.5 263v28" marker-end="url(#a-tip)"/>
+      <rect x="20" y="297" width="385" height="66" rx="10" fill="#006b59"/>
+      <text x="212.5" y="324" font-weight="700" fill="white">合併後寫回原倉 A</text>
+      <text x="212.5" y="349" font-size="17" fill="white">遇到人工改動衝突，保留現場</text>
+    </g>
+  </g>
+  <g transform="translate(477 245)">
+    <rect width="425" height="380" rx="18" fill="#eaf2fc" stroke="#b2cde7" stroke-width="1.5"/>
+    <text x="22" y="38" font-size="23" fill="#235581" font-weight="700">原倉 B　→　影子倉 B</text>
+    <text x="22" y="68" class="caption">每張執行中的工單使用獨立工作目錄</text>
+    <g text-anchor="middle">
+      <rect x="20" y="91" width="174" height="64" rx="10" fill="white" stroke="#b2cde7" stroke-width="1.5"/>
+      <rect x="231" y="91" width="174" height="64" rx="10" fill="white" stroke="#b2cde7" stroke-width="1.5"/>
+      <text x="107" y="131" font-weight="650" fill="#235581">OMP 代理 B1</text>
+      <text x="318" y="131" font-weight="650" fill="#235581">OMP 代理 B2</text>
+      <text x="212.5" y="131" fill="#235581" font-weight="650">∥</text>
+      <path class="down" d="M107 155v29" marker-end="url(#a-tip)"/><path class="down" d="M318 155v29" marker-end="url(#a-tip)"/>
+      <rect x="20" y="190" width="385" height="73" rx="10" fill="white" stroke="#b2cde7" stroke-width="1.5"/>
+      <text x="212.5" y="219" font-weight="700">OMP 獨立驗收</text>
+      <text x="212.5" y="247" class="caption">逐單核對證據，按需要複核</text>
+      <path class="down" d="M212.5 263v28" marker-end="url(#a-tip)"/>
+      <rect x="20" y="297" width="385" height="66" rx="10" fill="#235581"/>
+      <text x="212.5" y="324" font-weight="700" fill="white">合併後寫回原倉 B</text>
+      <text x="212.5" y="349" font-size="17" fill="white">遇到人工改動衝突，保留現場</text>
+    </g>
+  </g>
+  <g>
+    <path class="down" d="M234.5 625v33" marker-end="url(#a-tip)"/><path class="down" d="M689.5 625v33" marker-end="url(#a-tip)"/>
+    <rect x="22" y="664" width="880" height="84" rx="13" fill="white" stroke="#bed1d8" stroke-width="1.5"/>
+    <g transform="translate(51 689)" stroke="#356779" stroke-width="2.5" fill="none" stroke-linejoin="round"><rect x="1" y="0" width="32" height="34" rx="6"/><path d="M8 17l6 6L26 11"/></g>
+    <text x="110" y="714" font-size="24" font-weight="700">交付核對</text>
+    <text x="365" y="713">逐倉核對寫回結果，彙整證據與未完成項目</text>
+  </g>
+  <path class="feedback" d="M902 706h79q12 0 12-12V69q0-12-12-12h-74" marker-end="url(#a-back)"/>
+  <path class="feedback" d="M902 166h91" marker-end="url(#a-back)"/>
+  <rect x="924" y="316" width="138" height="142" rx="12" fill="#fff1e2" stroke="#edc195"/>
+  <g text-anchor="middle" fill="#854116">
+    <text x="993" y="349" font-weight="700">回原對話</text>
+    <g font-size="18"><text x="993" y="381">進度</text><text x="993" y="409">阻塞原因</text><text x="993" y="437">驗收結果</text></g>
+  </g>
+</svg>

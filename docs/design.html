@@ -1,124 +1,66 @@
 <!doctype html>
-<html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Orca × OMP ｜ 多專案並行派工設計</title>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>多專案派工架構圖｜Orca × OMP</title>
 <style>
-*{box-sizing:border-box}body{margin:0;color:#183343;background:#f5f6f2;font:16px/1.7 -apple-system,"PingFang TC",sans-serif;overflow-wrap:anywhere}main{max-width:1000px;margin:auto;padding:36px 5% 70px}
-header{border-top:5px solid #166c61;padding-top:18px}small,nav{font-size:14px;color:#426460}nav{display:flex;flex-wrap:wrap;gap:18px;margin:20px 0}nav a{font-weight:600}a{color:#096658;text-underline-offset:4px}
-h1,h2{line-height:1.35}h1{font-size:clamp(28px,5vw,44px);margin:14px 0}h2{margin-top:44px;font-size:24px;scroll-margin-top:15px}p{margin:8px 0 14px}
-table{border-collapse:collapse;width:100%;font-size:15px;background:white;border-radius:9px;overflow:hidden}th,td{text-align:left;border-bottom:1px solid #cbd8d5;padding:11px 10px;vertical-align:top}th{color:#116b5c;background:#e2eee7}td:first-child{min-width:6em;font-weight:600}
-blockquote{background:white;border-left:4px solid #14806e;border-radius:9px;padding:14px 18px;margin:12px 0}
-.goal{border:1px solid #b4d6cc;padding:16px 18px;border-radius:12px;background:#e5f3eb;font-size:18px}
-.track{background:#112f3c;color:#e8f4f6;border-radius:16px;padding:22px 24px;text-align:center;font-size:14px;line-height:1.55}
-.lanes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:stretch}
-.node{padding:12px 10px;border-radius:10px;background:#194754;border:1px solid #43717e}.node strong,.node small{display:block}.node strong{font-size:17px;margin:3px 0}.node small{color:#a2f2d1;font-weight:650;font-size:13px}
-.node.one{max-width:580px;margin:auto}.check{background:#483d2b;border-color:#967a43}.check small{color:#ffdb8e}.stop{background:#49363c;border-color:#9a6368}.stop small{color:#ffbeb4}
-.way{color:#b5ddd8;padding:8px 0;font-weight:600}
-@media(max-width:650px){.lanes{grid-template-columns:1fr}.track{padding:16px 10px}td,th{padding:8px 5px}table{font-size:13px}main{padding:20px 4%}}
-@media print{body{background:white;font-size:12px}main{padding:0}nav{display:none}tr,.track,blockquote{break-inside:avoid}*{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+*{box-sizing:border-box}
+body{font:16px/1.65 system-ui,"PingFang TC","Microsoft JhengHei",sans-serif;margin:0;color:#29434c;background:white}
+main{width:min(1080px,100% - 36px);margin:24px auto}
+header{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+strong,a{color:#006955}a{text-underline-offset:.22em}
+h1{font-size:clamp(24px,3.5vw,32px);margin:6px 0 3px;color:#162f3b}
+p{margin:.3em 0 1em}
+nav{display:flex;flex-wrap:wrap;gap:16px}
+figcaption{margin-top:10px;color:#385360;font-size:15px}
+input{accent-color:#006955;width:16px;height:16px}
+label{cursor:pointer}
+.details{font-size:16px}
+@media print{main{margin:0;width:100%}header nav,.details{display:none}figure{break-inside:avoid}}
+figure{margin:18px 0 0}
+.diagram{overflow:auto;border:1px solid var(--line);border-radius:12px;background:#f6f9fa}
+.diagram img,.diagram svg{display:block;margin:0 auto;width:100%;height:auto}
+.zoom{display:inline-flex;align-items:center;gap:7px;margin:0 0 10px;padding:0;border:0;color:var(--teal);font-size:14px;font-weight:650}
+.zoom input{margin:0}
+figure:has(.zoom input:checked) .diagram>*{min-width:1100px}
+.caption-row{display:flex;align-items:center;gap:12px 22px;flex-wrap:wrap;margin:0 0 12px;font-size:14px;font-weight:600}
+.caption-row .zoom{margin:0 0 0 auto}
+.key{display:inline-flex;align-items:center;gap:7px}
+.key:before{content:"";width:24px;border-top:2px solid #506a78}
+.key.feedback:before{border-top:2px dashed #a54b13}
+@media print{
+ .zoom{display:none}
+ figure:has(.zoom input:checked) .diagram>*{min-width:0}
+ .diagram{overflow:visible}
+ .diagram,.parallel{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+}
 </style>
-<main><header><small>ORCA × OMP　／　多專案並行派工</small>
-<h1>多專案並行派工設計</h1>
-<nav><a href="operations.html">操作與換機手冊</a><a href="#goal">目標</a><a href="#flow">整體流程</a><a href="#role">誰做什麼</a><a href="#ticket">工單</a><a href="#model">模型分工</a><a href="#pass">怎樣算通過</a><a href="#next">沒通過怎麼辦</a><a href="#parallel">並行</a><a href="#measure">量測</a><a href="#use">你怎麼用</a></nav></header>
-
-<h2 id="goal">目標</h2>
-<p class="goal"><b>準是核心，快是輔助，token 合理分配。</b><br>三者衝突時按這個順序取捨。</p>
-<table><tr><th>要什麼</th><th>怎麼算</th></tr>
-<tr><td>準</td><td>已交付的東西，事後被查出沒驗到或要重開的次數。目標是 0。</td></tr>
-<tr><td>快</td><td>從派工到交付花多久；你催了幾次。</td></tr>
-<tr><td>token 合理</td><td>普通工作用便宜的模型，難的才用貴的；不做重複的檢查。</td></tr></table>
-
-<h2 id="flow">整體流程</h2>
-<div class="track">
-<div class="node one"><small>你在群裡</small><strong>@ 一位 Bot，說一次目標</strong></div>
-<div class="way">↓</div>
-<div class="node one"><small>負責 Bot</small><strong>拆成工單</strong>每張寫清楚：改哪些檔、有哪幾個驗收點、是一般還是高風險。</div>
-<div class="way">↓ 互不相干的單同時做</div>
-<div class="lanes">
-<div class="node"><small>一般單</small><strong>Sonnet Medium 施工</strong></div>
-<div class="node"><small>高風險單</small><strong>Opus High 施工</strong></div>
-<div class="node"><small>只驗不改的單</small><strong>不施工</strong></div></div>
-<div class="way">↓ 做完一張就送驗一張</div>
-<div class="node one check"><small>獨立驗收　另開一個沒參與施工的會話</small><strong>Sonnet High 逐個驗收點核對</strong>每個驗收點都要寫結果和證據。</div>
-<div class="way">↓ 三種結果</div>
-<div class="lanes">
-<div class="node"><small>通過</small><strong>封存，回原對話交付</strong>高風險單先多做一次 Fable High 複核。</div>
-<div class="node check"><small>打回</small><strong>返工後再驗</strong>最多兩輪，第三次打回就停下。</div>
-<div class="node stop"><small>阻塞</small><strong>停下，回報卡在哪</strong>恢復後只重驗。</div>
-</div></div>
-
-<h2 id="role">誰做什麼</h2>
-<table><tr><th>誰</th><th>負責什麼</th></tr>
-<tr><td>你</td><td>在群裡交辦目標；看交付結果；只在需要拍板時出面。</td></tr>
-<tr><td>Orca</td><td>管群組、對話和事項。</td></tr>
-<tr><td>負責 Bot</td><td>單一專案找專案 Bot，跨專案找總監。接單、拆工單、盯進度、處理打回和阻塞、在原對話回報。一路負責到交付為止。</td></tr>
-<tr><td>OMP 派工</td><td>照工單安排施工和驗收、排並行、檢查通過條件、封存結果、記帳。</td></tr>
-<tr><td>施工工人</td><td>只照工單改列出的檔，寫回執說明改了什麼。</td></tr>
-<tr><td>審查員</td><td>另開會話獨立驗收，需要時上機實測。不改程式。</td></tr></table>
-
-<h2 id="ticket">工單</h2>
-<table><tr><th>工單要寫</th><th>說明</th></tr>
-<tr><td>改的檔</td><td>逐個列出。沒列的檔工人不能改。</td></tr>
-<tr><td>驗收點</td><td>編號列出，每點寫清楚預期結果。介面要量的尺寸、間距、顏色寫出數值。</td></tr>
-<tr><td>分級</td><td>一般，或高風險。</td></tr>
-<tr><td>類型</td><td>只驗不改的單標「類型：驗證」。</td></tr></table>
-<p><b>什麼算高風險</b>　支付、權限、資料一致性，或會拿掉線上已有的功能（入口、廣告位、開關）。由負責 Bot 拆單時標，系統不自動改分級。</p>
-<p>少了驗收點或改的檔，系統拒絕派出，Bot 補上再派。</p>
-
-<h2 id="model">模型分工</h2>
-<table><tr><th>工單</th><th>施工</th><th>驗收</th><th>通過之後</th></tr>
-<tr><td>一般</td><td>Sonnet Medium</td><td>Sonnet High</td><td>封存交付</td></tr>
-<tr><td>高風險</td><td>Opus High</td><td>Sonnet High</td><td>Fable High 複核一次，同意才封存</td></tr>
-<tr><td>只驗不改</td><td>不施工</td><td>Sonnet High</td><td>封存交付；涉及高風險時加 Fable High 複核</td></tr></table>
-<p><b>一般單被打回時，返工用誰</b>　審查員打回時寫明問題類型，系統照它決定：</p>
-<table><tr><th>打回類型</th><th>例子</th><th>返工模型</th></tr>
-<tr><td>介面</td><td>間距、顏色、文案、對齊</td><td>仍用 Sonnet Medium，不升</td></tr>
-<tr><td>邏輯</td><td>判斷錯、狀態錯、資料錯</td><td>升 Opus Medium</td></tr>
-<tr><td>沒寫</td><td>—</td><td>當介面處理，不升</td></tr></table>
-<p>拆單和盯進度由負責 Bot 自己做（Opus Medium）。Fable 只出現在高風險單的複核。</p>
-
-<h2 id="pass">怎樣算通過</h2>
-<table><tr><th>#</th><th>條件</th></tr>
-<tr><td>1</td><td>審查第一行明確寫結論：過、打回、阻塞、需改工單，四選一。</td></tr>
-<tr><td>2</td><td>工單上每個驗收點，審查都有一行結果和證據。漏一個、重複、或寫沒驗，都不算過。</td></tr>
-<tr><td>3</td><td>只有工單事先列明條件，才能判「不適用」。審查須寫明本次符合哪個條件。</td></tr>
-<tr><td>4</td><td>審查引用的證據檔真的存在。</td></tr>
-<tr><td>5</td><td>驗收期間工單、回執、改的檔沒有再變。</td></tr>
-<tr><td>6</td><td>高風險單：Fable 複核同意。</td></tr></table>
-<p>通過後封存，記下當時的版本。之後檔案又變了，這張單要重驗。</p>
-<p>施工工人說「做完了」不算數，只認獨立驗收。任何人不得改寫審查、回執、證據來過關，發現就作廢重驗。</p>
-
-<h2 id="next">沒通過怎麼辦</h2>
-<table><tr><th>情況</th><th>系統怎麼做</th><th>誰接手</th></tr>
-<tr><td>打回</td><td>只修沒過的點，再驗。最多返工兩輪，第三次打回就停。</td><td>停下後由負責 Bot 查原因、調整工單</td></tr>
-<tr><td>只驗不改的單被打回</td><td>直接停，不重驗。</td><td>負責 Bot 另開修復單</td></tr>
-<tr><td>需改工單</td><td>要改的檔不在清單裡。停下，不算返工。</td><td>負責 Bot 補進清單後續跑</td></tr>
-<tr><td>審查格式不合</td><td>自動請審查員補驗一次，只補缺的點。再不合就停。</td><td>負責 Bot</td></tr>
-<tr><td>高風險複核不同意</td><td>不封存，停下。不改就續跑，它還是停著。</td><td>負責 Bot 對照兩邊意見處理</td></tr>
-<tr><td>環境、設備阻塞</td><td>停下這張，其他不相干的單繼續。</td><td>負責 Bot 回報卡點；恢復後寫一份解除說明，只重驗，不重新施工</td></tr>
-<tr><td>中斷或電腦重開</td><td>已通過的沿用；驗收中斷的只重驗；施工中斷的接著原來的改動做。</td><td>負責 Bot 先確認沒有人在做，再恢復</td></tr>
-<tr><td>一次性操作</td><td>投票、簽到、發訊息、付款：做前查操作紀錄，做後立刻記。做過的只核對結果，不再做一次。</td><td>結果不明就停，負責 Bot 查清楚</td></tr></table>
-<p>負責 Bot 在這幾個時點要回原對話：第一次阻塞、原因變了、恢復了、完成了。</p>
-<p>誰叫醒負責 Bot 只有一個負責方：派工程序活著時歸需求巡查，它只管「程序沒回報就退出」；回報一送達就刪掉需求巡查，之後由待驗巡查按事項狀態接手。未結、不是等人決定、沒被延後的事項都收，不看等待原因怎麼寫；狀態沒變就把間隔拉長到 3、6、12 小時。</p>
-
-<h2 id="parallel">並行</h2>
-<table><tr><th>情況</th><th>怎麼排</th></tr>
-<tr><td>不同專案</td><td>同時做。</td></tr>
-<tr><td>同專案、改不同的檔</td><td>同時做。</td></tr>
-<tr><td>同專案、要改同一個檔</td><td>排隊，一張做完再做下一張。</td></tr>
-<tr><td>驗收和施工搶同一批檔</td><td>按到達先後輪流進場；檔案預約一次拿齊、先到先得，封存即放。</td></tr>
-<tr><td>要用同一台裝置</td><td>排隊輪流用。</td></tr></table>
-
-<h2 id="measure">量測</h2>
-<table><tr><th>記什麼</th><th>用來看什麼</th></tr>
-<tr><td>每張單：何時派工、排隊多久、何時封存</td><td>時間花在做事還是等待</td></tr>
-<tr><td>每張單：打回幾次、每次的類型</td><td>Sonnet Medium 施工夠不夠用</td></tr>
-<tr><td>每次模型呼叫：用了多少 token</td><td>每張交付單的成本，錢花在哪一步</td></tr>
-<tr><td>交付後被指出不成立的驗收點</td><td>準不準</td></tr></table>
-<p>每跑滿 20 張工單看一次數據，一次只調整一樣東西。調整後變好就留，變差就改回去。</p>
-
-<h2 id="use">你怎麼用</h2>
-<blockquote>@專案 Bot　請按設計稿調整會員頁。保留登入和付款邏輯，驗證兩種螢幕寬度、空資料和載入失敗。完成後回報實測結果。</blockquote>
-<blockquote>@專案 Bot　這次只驗證，不改程式。列出每個驗收點的結果和證據。</blockquote>
-<blockquote>@負責 Bot　原需求現在在哪一步？卡在哪？還缺什麼？</blockquote>
-<p>獨立的工作分開發訊息，各點名一位 Bot。跨專案的交給總監。提交、推送、正式發版要你另外授權。</p>
-</main></html>
+</head>
+<body>
+<main>
+<header><strong>ORCA × OMP</strong><nav><a href="operations.html">操作手冊</a><a href="architecture.svg">開啟向量原圖</a></nav></header>
+<h1 id="arch">多專案派工架構圖</h1>
+<p>沿實線看各專案怎麼分工與交付，沿虛線看進度和結果怎麼回到原對話。</p>
+<figure id="flow" aria-labelledby="draw-caption">
+<div class="caption-row">
+<span class="key">派工與交付</span><span class="key feedback">回報</span>
+<label class="zoom"><input type="checkbox">放大架構圖</label>
+</div>
+<div class="diagram" tabindex="0" role="region" aria-label="架構圖，放大後可橫向捲動">
+<img src="architecture.svg" alt="Orca 負責 Bot 拆單。派工程式為每個原倉安排對應的影子倉。OMP 代理在獨立工作目錄並行實作，逐單驗收後合併並寫回各自的原倉。進度、阻塞和結果回報原對話。" width="1080" height="770">
+</div>
+<figcaption id="draw-caption">圖 1　兩個倉庫共用同一套派工流程，成果各自寫回。圖中每倉兩位代理僅作示意，可並行的數量取決於依賴和可用資源。</figcaption>
+</figure>
+<p class="details"><a href="operations.html#parallel">看工單依賴圖</a>　<a href="operations.html#progress">排查等待</a>　<a href="operations.html#review">核對交付</a></p>
+</main>
+<script>
+const sections = new Map([
+  ['ticket','work'], ['model','tools'], ['pass','review'], ['next','progress'],
+  ['parallel','parallel'], ['measure','progress'], ['use','work']
+]);
+const target = sections.get(location.hash.slice(1));
+if (target) location.replace('operations.html#' + target);
+</script>
+</body>
+</html>

@@ -1,183 +1,324 @@
 <!doctype html>
-<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Orca × OMP｜多專案派工、工具與換機手冊</title>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Orca × OMP｜多專案並行架構與操作手冊</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#f4f6f5;color:#173445;font:16px/1.72 system-ui,"PingFang TC",sans-serif}main,header>div,nav>div{max-width:1070px;margin:auto;padding:0 24px}header{background:#102d3d;color:white;padding:42px 0 35px}header small{color:#8be2ca;letter-spacing:2px}h1{font-size:clamp(26px,4vw,44px);line-height:1.25;margin:15px 0}h2{font-size:25px;line-height:1.4;margin:0 0 16px}h3{margin:24px 0 6px}p{margin:8px 0 14px}nav{background:white;border-bottom:1px solid #cddbd8}nav div{display:flex;flex-wrap:wrap;gap:5px 19px}nav a{padding:10px 0}a{color:#006558;text-underline-offset:4px}section{background:white;padding:27px;margin:20px 0;border:1px solid #dce5e5;border-radius:13px;overflow-wrap:anywhere}b,strong{color:#006757}code,pre{font:14px/1.65 ui-monospace,monospace}code{background:#edf3f4;padding:2px 4px;border-radius:4px}pre{padding:16px;background:#122e3e;color:#e3f6f1;border-radius:9px;white-space:pre-wrap;overflow-wrap:anywhere}table{width:100%;border-collapse:collapse;font-size:15px}td,th{text-align:left;vertical-align:top;padding:11px;border-bottom:1px solid #dfe9e7}th{background:#eaf3f1}td:first-child{width:22%;font-weight:600}li{margin:7px 0}.note{border-left:4px solid #d88a33;background:#fff5e5;padding:12px 16px}.flow{padding:16px;border-radius:10px;background:#eff5f4;text-align:center}.row{display:flex;gap:10px;justify-content:center}.row div,.node{flex:1;border:1px solid #b6d7d0;background:#fff;border-radius:8px;padding:12px}.node{max-width:580px;margin:auto}.arrow{color:#246957;font-weight:600;padding:4px}small{font-size:14px}.branch{background:#ecf1fb}.branch .row div,.branch .node{border-color:#b6c7e6}.tag{color:#536873;font-size:14px}label{display:block;cursor:pointer;padding:7px 0;border-bottom:1px solid #eee}input{accent-color:#006757;width:17px;height:17px;vertical-align:middle}button{font:inherit;color:#fff;background:#08675f;padding:6px 15px;border:0;border-radius:6px;cursor:pointer}footer{padding:15px 0 38px} @media(max-width:680px){main,header>div,nav>div{padding:0 12px}section{padding:15px}.row{flex-direction:column}td,th{padding:6px;font-size:13px}code{font-size:12px}.flow{padding:9px}ol,ul{padding-left:21px}}@media print{body,header,header small{background:white;color:#142e38}nav,button{display:none}section{padding:12px;border:0}tr,.flow,pre,label{break-inside:avoid}pre{background:#eee;color:black}}
-</style></head><body>
-<header><div><small>ORCA × OMP　 /　運維手冊　 ·　2026.12.16</small>
-<h1>多專案派工、工具與換機</h1>
-從接單到寫回、驗收與發版　｜　F 18　W 14　Z 14　CP 1　ONV 2
-<p>共 49 個業務 App。以下是核對當日的設定，部署後以目標機的安裝清單、派工副本和實際會話為準。</p></div></header>
-<nav><div><a href="#arch">架構圖</a><a href="#tools">工具分工</a><a href="#work">工單操作</a><a href="#flutter">雙 MCP</a><a href="#progress">進度與用量</a><a href="#move">換機清單</a><a href="#change">更新與回退</a><a href="#lab">APKSim</a></div></nav>
-<main>
-<section id="arch"><h2>01　先確認誰在執行</h2>
-<p>Orca 接需求與回報，派工腳本安排並行、選模型及驗證結果，OMP 工人分開施工與驗收。發版由具備權限的工作區 Bot 另行處理。群聊、日報和週報維持各自的職責。</p>
-<h3>現行派工　·　已安裝</h3>
-<div class="flow" role="img" aria-label="Orca 總監拆單，腳本分組並行，OMP 獨立驗收，封存與回報">
-<div class="node"><b>Orca 原對話與事項</b><br>總監明確需求、範圍與驗收點，使用 yitiaolong</div>
-<div class="arrow">↓　需求目錄與工單</div>
-<div class="node"><b>plan-run.sh → plan-dispatch.py → plan-group.py</b><br>檢查工單、建立腳本副本、預約檔案、按倉安排</div>
-<div class="arrow">↓　ticket-run.sh ＋ omp-stage.py</div>
-<div class="row"><div><b>工人 A</b><br>檔案 A，獨立施工</div><div><b>工人 B</b><br>檔案 B，可與 A 並行</div><div><b>工人 C</b><br>依賴 A 的結果，等 A 釋放</div></div>
-<div class="arrow">↓　回執、自檢、按需要取證</div>
-<div class="node"><b>獨立 OMP 驗收會話</b><br>核對驗收點、版本、上機證據。高風險按設定複核。</div>
-<div class="arrow">↓</div>
-<div class="row"><div>通過 → 綁定版本封存</div><div>打回 → 限定範圍返工</div><div>阻塞 → 說明原因與解除條件</div></div>
-<div class="arrow">↓　plan-watch.py ／ item-watch.py ／ orca-report.sh</div>
-<div class="node">原對話收結果　·　發版另行授權</div></div>
-<p>當日線上設定為 v4。W 開啟封版驗收副本，驗收通道設定為 4，其他區域不能據此推定同樣並行度。還要看檔案依賴、模擬器、編譯資源和實際預約。</p>
-<h3>影子倉與槽位　·　開發中</h3>
-<div class="flow branch" role="img" aria-label="本機影子倉分出工作樹，每單獨立施工和驗收，合併才寫回原倉">
-<div class="node">原倉工作樹 → 本機影子倉 → line.py 負責一條需求</div>
-<div class="arrow">↓　shadow.py 建立隔離工作樹，line.json 設定 3 個槽位</div>
-<div class="row"><div>槽位 1<br>施工 → 分析 → 獨立驗收</div><div>槽位 2<br>施工 → 分析 → 獨立驗收</div><div>槽位 3<br>施工 → 分析 → 獨立驗收</div></div>
-<div class="arrow">↓　合併前核對主線、衝突及驗過的版本</div>
-<div class="node">合併影子主線 → 保護人工改動 → 寫回原倉工作樹<br>事件.jsonl ／ line.run.log → 進度、異常與恢復</div></div>
-<p class="note">核對時安裝目錄沒有 line.py、shadow.py，dispatch 的 FILES 亦未包含新線。源碼已有進度和預檢恢復邏輯，換機後仍須另驗。禁止對同一條需求同時啟動兩條線。Superpowers、Broco 不在這兩條已核對的必裝依賴中。</p>
-<p>影子倉位置為原倉同級的 <code>.shadow/&lt;倉名&gt;.git</code>，槽位為 <code>.wt-&lt;倉名&gt;-&lt;編號&gt;</code>。腳本提交只在本機影子倉。寫回、原倉提交、遠端推送是三個不同動作。</p></section>
-<section id="tools"><h2>02　工具在什麼時候使用</h2>
-<table><thead><tr><th>工具</th><th>誰在何時使用</th><th>應取得的結果</th></tr></thead><tbody>
-<tr><td>Orca CLI、yitiaolong</td><td>負責人接單、建事項、拆單、追蹤和回報。</td><td>原需求、工單位置、負責人、下一次檢查條件。</td></tr>
-<tr><td>OMP、routing.json</td><td>腳本產生獨立施工、取證、驗收會話。一般施工用 task，高風險用 slow，驗收用 taskHigh。實際模型查帳本。</td><td>會話 ID、變更檔案、結論、用量。模型名稱以本機 modelRoles 為準。</td></tr>
-<tr><td>Dart MCP</td><td>Flutter 工人分析指定檔案。上機驗收連接本單 VM，看 Widget 結構和執行錯誤。</td><td>相關元件、狀態變化、錯誤明細。只連線不足以驗收。</td></tr>
-<tr><td>Marionette MCP</td><td>Flutter App 上機工人、取證和驗收員。按 key、identifier 或文字定位，必要時讀精簡互動元素。</td><td>操作前後的狀態差異。停用原生工具，系統操作交給 safe_mobile。</td></tr>
-<tr><td>safe_mobile</td><td>safe-api 擴充提供。處理系統彈窗、桌面、行動瀏覽器、既有別名。</td><td>裝置和目標一致，留脫敏證據。App 內已用 Marionette 完成的動作不重做。</td></tr>
-<tr><td>safe_api</td><td>核對後端欄位、錯誤或資料時按已配置端點查詢。先核對對應接口文件。</td><td>允許欄位與測試結果。禁止把憑證、原始敏感回包或 VM URI 放進對話。</td></tr>
-<tr><td>Chrome DevTools MCP</td><td>Vue、React 等 Web 派工的瀏覽器工具。Flutter H5 依本單裝置規則走瀏覽器驗收。</td><td>DOM、網路與 Console 證據，不以桌面瀏覽器替代指定的行動環境。</td></tr>
-<tr><td>Figma、Zeplin MCP</td><td>設計對接角色按設計連結取尺寸、間距、字體、切圖。需要時才比對截圖。</td><td>工單列明來源和數值。須確認該角色已授權，勿全員掛載。</td></tr>
-<tr><td>FVM、Flutter、ADB、emu-pool.mjs</td><td>選 SDK、編譯、安裝、領用及歸還 Android 模擬器。iOS 用 Xcode Simulator。</td><td>綁定本單 serial 或 UDID。禁止使用本人 iPhone 真機，禁止操作未領用的裝置。</td></tr>
-<tr><td>Git、VPS、release-shadow-*</td><td>發版 Bot 按工作區規則檢查工作樹與影子倉，經授權後合併、提交、推送。</td><td>分支、提交號、遠端對照、未帶檔與回收結果。公司 Git 沿用各區 VPS 流程。</td></tr>
+:root{--ink:#162f3b;--text:#29434c;--muted:#526871;--teal:#006955;--line:#d5e1df;--mint:#e5f5ef;--ocean:#164a72;--paper:#f6f8f7}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.8 system-ui,"PingFang TC","Microsoft JhengHei",sans-serif;color:var(--text);background:var(--paper);overflow-wrap:anywhere}
+header{background:#102f3c;color:white}
+.shell{width:min(100% - 40px,1010px);margin:auto}
+header .shell{padding:38px 0 34px}
+.brand{display:flex;align-items:center;gap:12px;color:#98ebd5;letter-spacing:.12em;font-weight:700;font-size:14px}
+.brand svg{width:36px;height:30px}
+h1,h2,h3{line-height:1.35;text-wrap:balance;color:var(--ink)}
+h1{color:white;font-size:clamp(28px,4vw,43px);margin:19px 0 10px}
+header p{color:#d6e8ec;font-size:17px;max-width:44em;margin:0}
+a{color:var(--teal);text-underline-offset:.25em}
+nav{background:white;border-bottom:1px solid var(--line)}
+nav .shell{display:flex;flex-wrap:wrap;gap:0 28px;padding:7px 0}
+nav a{padding:7px 0;text-decoration:none;font-weight:600}
+nav a:hover,footer a:hover{text-decoration:underline}
+:focus-visible{outline:3px solid #d48831;outline-offset:3px}
+main{padding-top:5px}
+section{scroll-margin-top:12px;background:white;border:1px solid var(--line);border-radius:14px;margin:20px 0;padding:clamp(18px,4vw,34px)}
+h2{font-size:clamp(21px,3vw,26px);margin:0 0 14px;display:flex;align-items:baseline;gap:12px}
+h2 span{font:600 15px/1.5 ui-monospace,monospace;color:var(--teal);letter-spacing:.045em}
+h3{font-size:18px;margin:22px 0 6px}
+p{margin:8px 0 12px}
+strong{color:var(--ink)}
+figcaption,.fine,footer{font-size:14px;color:var(--muted)}
+figcaption{margin:8px 0}
+.example{margin-top:17px;border-left:3px solid #299477;padding:12px 18px;background:#f2faf7}
+.example p:last-child,section>:last-child,details>:last-child{margin-bottom:0}
+table{width:100%;border-collapse:collapse;font-size:15px;margin:15px 0}
+td,th{text-align:left;vertical-align:top;padding:12px 14px;border-bottom:1px solid var(--line)}
+thead th{background:#eaf3f1;color:var(--ink);font-size:14px}
+tbody th{color:var(--ink);width:20%}
+td+td{width:39%}
+ul,ol{margin:9px 0;padding-left:1.5em}
+li{margin:5px 0}
+li::marker{color:var(--teal);font-weight:bold}
+code{background:#edf2f3;border-radius:4px;padding:2px 4px;font: .91em ui-monospace,monospace}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:0 28px}
+.split h3{color:var(--teal)}
+details{border-top:1px solid var(--line);padding-top:11px;margin-top:16px}
+summary{color:var(--teal);cursor:pointer;font-weight:650}
+label{display:flex;align-items:flex-start;gap:11px;padding:9px 0;cursor:pointer;border-bottom:1px solid #e3eae8}
+input{width:18px;height:18px;accent-color:var(--teal);margin:5px 0;flex:none}
+.actions,footer{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.actions{margin-top:16px}
+output{color:var(--teal);font-weight:bold}
+button{background:var(--teal);color:white;border:none;border-radius:7px;font:inherit;cursor:pointer;padding:6px 14px}
+button:hover{background:#005243}
+footer{padding:5px 0 32px}
+@media(max-width:780px){
+ .split{grid-template-columns:1fr}
+ nav .shell{gap:0 18px}nav a{font-size:14px}.shell{width:calc(100% - 26px)}
+ header .shell{padding:28px 7px}td,th{padding:9px 7px}
+}
+@media(max-width:550px){
+ table,tbody,tr,td,tbody th{display:block;width:100%}
+ thead{position:absolute;clip-path:inset(100%);width:1px;height:1px;overflow:hidden}
+ tr{padding:10px 0;border-top:1px solid var(--line)}
+ td,tbody th{padding:2px 0;border:none}td+td{width:100%}
+ tbody th{color:var(--teal);font-size:16px}
+ td[data-label]:before{content:attr(data-label) "　";font-weight:600;color:var(--muted);font-size:13px}
+}
+@media print{
+ @page{margin:16mm}
+ body{font-size:11pt;background:#fff}header,header p,h1,.brand{background:white;color:var(--ink)}
+ header .shell{padding:0 0 10px}.shell{width:100%}
+ nav,footer,button{display:none}section{border:none;padding:0;margin:15px 0}
+ h2,h3,summary{break-after:avoid}tr,figure,label,.example{break-inside:avoid}
+ details>summary{list-style:none}table{font-size:10pt}
+}
+figure{margin:18px 0 0}
+.diagram{overflow:auto;border:1px solid var(--line);border-radius:12px;background:#f6f9fa}
+.diagram img,.diagram svg{display:block;margin:0 auto;width:100%;height:auto}
+.zoom{display:inline-flex;align-items:center;gap:7px;margin:0 0 10px;padding:0;border:0;color:var(--teal);font-size:14px;font-weight:650}
+.zoom input{margin:0}
+figure:has(.zoom input:checked) .diagram>*{min-width:1100px}
+.caption-row{display:flex;align-items:center;gap:12px 22px;flex-wrap:wrap;margin:0 0 12px;font-size:14px;font-weight:600}
+.caption-row .zoom{margin:0 0 0 auto}
+.key{display:inline-flex;align-items:center;gap:7px}
+.key:before{content:"";width:24px;border-top:2px solid #506a78}
+.key.feedback:before{border-top:2px dashed #a54b13}
+.parallel{display:grid;grid-template-columns:1.22fr 64px 1fr;align-items:stretch;grid-template-rows:1fr 1fr;gap:10px 0}
+.parallel div{padding:12px 15px;background:#e6f5ef;border-radius:10px;color:#155344;display:flex;flex-direction:column;justify-content:center}
+.parallel b{display:block}
+.parallel small{font-size:14px}
+.parallel div:nth-of-type(2){grid-row:2}
+.parallel svg{width:100%;height:100%;grid-column:2;grid-row:1/3;align-self:center}
+.parallel .join{grid-column:3;grid-row:1/3;background:#eaf2fc;color:#235581}
+@media(max-width:640px){
+ .parallel{grid-template-columns:1fr 1fr;grid-template-rows:auto 42px auto;gap:0 8px}
+ .parallel div{padding:10px;font-size:14px}
+ .parallel div:nth-of-type(2){grid-row:1;grid-column:2}
+ .parallel svg{grid-row:2;grid-column:1/3;width:42px;height:calc(100vw - 64px);max-height:576px;justify-self:center;transform:rotate(90deg)}
+ .parallel .join{grid-row:3;grid-column:1/3;text-align:center}
+ .caption-row{gap:8px;font-size:13px}.caption-row .zoom{font-size:13px}
+ .key:before{width:14px}
+}
+@media print{
+ .zoom{display:none}
+ figure:has(.zoom input:checked) .diagram>*{min-width:0}
+ .diagram{overflow:visible}
+ .diagram,.parallel{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+}
+</style>
+</head>
+<body id="top">
+<header><div class="shell">
+<div class="brand"><svg aria-hidden="true" viewBox="0 0 40 32" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 16C16 16 12 5 22 5H34M6 16H34M6 16C16 16 12 27 22 27H34"/><g fill="currentColor"><circle cx="5" cy="16" r="3"/><circle cx="34" cy="5" r="2.3"/><circle cx="34" cy="16" r="2.3"/><circle cx="34" cy="27" r="2.3"/></g></svg>ORCA × OMP</div>
+<h1>多專案並行架構與操作手冊</h1>
+<p>從架構圖看分工，從工單查進度，從驗收證據確認交付。</p>
+</div></header>
+<nav aria-label="手冊章節"><div class="shell">
+<a href="#arch">架構圖</a><a href="#work">拆單與並行</a><a href="#progress">進度與等待</a><a href="#review">驗收與交付</a><a href="#change">更新與回退</a><a href="#move">換機清單</a>
+</div></nav>
+<main class="shell">
+<section id="arch">
+<h2><span>01</span>多專案派工架構圖</h2>
+<p><strong>每個原倉對應一個影子倉。</strong>影子倉是本機的工作副本。各張工單在自己的工作目錄裡實作和驗收，通過後合併，再把變更寫回原倉。</p>
+<figure id="flow" aria-labelledby="draw-caption">
+<div class="caption-row">
+<span class="key">派工與交付</span><span class="key feedback">回報</span>
+<label class="zoom"><input type="checkbox">放大架構圖</label>
+</div>
+<div class="diagram" tabindex="0" role="region" aria-label="架構圖，放大後可橫向捲動">
+<svg xmlns="http://www.w3.org/2000/svg" class="dispatch-diagram" viewBox="0 0 1080 770" width="1080" height="770" role="img" aria-labelledby="a-title a-desc">
+  <title id="a-title">Orca × OMP 多專案並行架構圖</title>
+  <desc id="a-desc">Orca 負責 Bot 拆單。派工程式為每個原倉安排對應的影子倉。OMP 代理在獨立工作目錄並行實作，逐單驗收後合併並寫回各自的原倉。進度、阻塞和結果回報原對話。</desc>
+  <defs>
+    <marker id="a-tip" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#506a78"/></marker>
+    <marker id="a-back" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#a54b13"/></marker>
+    <style>
+      .dispatch-diagram{font:20px system-ui,"PingFang TC","Microsoft JhengHei",sans-serif;fill:#162f3b}
+      .dispatch-diagram .caption{font-size:18px;fill:#385360}
+      .dispatch-diagram .down{stroke:#506a78;stroke-width:2.6;fill:none;stroke-linejoin:round}
+      .dispatch-diagram .feedback{stroke:#a54b13;stroke-width:2.7;fill:none;stroke-dasharray:7 6;stroke-linejoin:round}
+    </style>
+  </defs>
+  <rect width="1080" height="770" rx="20" fill="#f6f9fa"/>
+  <rect x="22" y="18" width="880" height="77" rx="13" fill="#123545"/>
+  <g transform="translate(50 40)" stroke="#99ead5" stroke-width="2.6" fill="none" stroke-linejoin="round">
+    <path d="M4 1h29q4 0 4 4v17q0 4-4 4H17L7 34v-8H4q-4 0-4-4V5q0-4 4-4Z"/>
+    <path d="M8 10h21M8 17h14"/>
+  </g>
+  <text x="110" y="65" fill="white" font-size="25" font-weight="700">Orca · 負責 Bot</text>
+  <text x="365" y="64" fill="#def5ef">接收需求、拆分工單、確認驗收條件</text>
+  <path class="down" d="M462 95v28" marker-end="url(#a-tip)"/>
+  <rect x="22" y="128" width="880" height="75" rx="13" fill="white" stroke="#bed1d8" stroke-width="1.5"/>
+  <g transform="translate(51 149)" stroke="#356779" fill="none" stroke-width="2.5">
+    <rect x="12" y="0" width="13" height="10" rx="2"/><path d="M18.5 10v7H5v7m13.5-7H32v7"/>
+    <rect x="0" y="24" width="10" height="9" rx="2"/><rect x="27" y="24" width="10" height="9" rx="2"/>
+  </g>
+  <text x="110" y="174" font-size="24" font-weight="700">派工程式</text>
+  <text x="365" y="173">按倉庫分配工單，檢查依賴與可用資源</text>
+  <path class="down" d="M462 203v19H234.5v18" marker-end="url(#a-tip)"/><path class="down" d="M462 222h227.5v18" marker-end="url(#a-tip)"/>
+  <g transform="translate(22 245)">
+    <rect width="425" height="380" rx="18" fill="#e6f5ef" stroke="#a1d6c7" stroke-width="1.5"/>
+    <text x="22" y="38" font-size="23" fill="#006b59" font-weight="700">原倉 A　→　影子倉 A</text>
+    <text x="22" y="68" class="caption">每張執行中的工單使用獨立工作目錄</text>
+    <g text-anchor="middle">
+      <rect x="20" y="91" width="174" height="64" rx="10" fill="white" stroke="#a1d6c7" stroke-width="1.5"/>
+      <rect x="231" y="91" width="174" height="64" rx="10" fill="white" stroke="#a1d6c7" stroke-width="1.5"/>
+      <text x="107" y="131" font-weight="650" fill="#006b59">OMP 代理 A1</text>
+      <text x="318" y="131" font-weight="650" fill="#006b59">OMP 代理 A2</text>
+      <text x="212.5" y="131" fill="#006b59" font-weight="650">∥</text>
+      <path class="down" d="M107 155v29" marker-end="url(#a-tip)"/><path class="down" d="M318 155v29" marker-end="url(#a-tip)"/>
+      <rect x="20" y="190" width="385" height="73" rx="10" fill="white" stroke="#a1d6c7" stroke-width="1.5"/>
+      <text x="212.5" y="219" font-weight="700">OMP 獨立驗收</text>
+      <text x="212.5" y="247" class="caption">逐單核對證據，按需要複核</text>
+      <path class="down" d="M212.5 263v28" marker-end="url(#a-tip)"/>
+      <rect x="20" y="297" width="385" height="66" rx="10" fill="#006b59"/>
+      <text x="212.5" y="324" font-weight="700" fill="white">合併後寫回原倉 A</text>
+      <text x="212.5" y="349" font-size="17" fill="white">遇到人工改動衝突，保留現場</text>
+    </g>
+  </g>
+  <g transform="translate(477 245)">
+    <rect width="425" height="380" rx="18" fill="#eaf2fc" stroke="#b2cde7" stroke-width="1.5"/>
+    <text x="22" y="38" font-size="23" fill="#235581" font-weight="700">原倉 B　→　影子倉 B</text>
+    <text x="22" y="68" class="caption">每張執行中的工單使用獨立工作目錄</text>
+    <g text-anchor="middle">
+      <rect x="20" y="91" width="174" height="64" rx="10" fill="white" stroke="#b2cde7" stroke-width="1.5"/>
+      <rect x="231" y="91" width="174" height="64" rx="10" fill="white" stroke="#b2cde7" stroke-width="1.5"/>
+      <text x="107" y="131" font-weight="650" fill="#235581">OMP 代理 B1</text>
+      <text x="318" y="131" font-weight="650" fill="#235581">OMP 代理 B2</text>
+      <text x="212.5" y="131" fill="#235581" font-weight="650">∥</text>
+      <path class="down" d="M107 155v29" marker-end="url(#a-tip)"/><path class="down" d="M318 155v29" marker-end="url(#a-tip)"/>
+      <rect x="20" y="190" width="385" height="73" rx="10" fill="white" stroke="#b2cde7" stroke-width="1.5"/>
+      <text x="212.5" y="219" font-weight="700">OMP 獨立驗收</text>
+      <text x="212.5" y="247" class="caption">逐單核對證據，按需要複核</text>
+      <path class="down" d="M212.5 263v28" marker-end="url(#a-tip)"/>
+      <rect x="20" y="297" width="385" height="66" rx="10" fill="#235581"/>
+      <text x="212.5" y="324" font-weight="700" fill="white">合併後寫回原倉 B</text>
+      <text x="212.5" y="349" font-size="17" fill="white">遇到人工改動衝突，保留現場</text>
+    </g>
+  </g>
+  <g>
+    <path class="down" d="M234.5 625v33" marker-end="url(#a-tip)"/><path class="down" d="M689.5 625v33" marker-end="url(#a-tip)"/>
+    <rect x="22" y="664" width="880" height="84" rx="13" fill="white" stroke="#bed1d8" stroke-width="1.5"/>
+    <g transform="translate(51 689)" stroke="#356779" stroke-width="2.5" fill="none" stroke-linejoin="round"><rect x="1" y="0" width="32" height="34" rx="6"/><path d="M8 17l6 6L26 11"/></g>
+    <text x="110" y="714" font-size="24" font-weight="700">交付核對</text>
+    <text x="365" y="713">逐倉核對寫回結果，彙整證據與未完成項目</text>
+  </g>
+  <path class="feedback" d="M902 706h79q12 0 12-12V69q0-12-12-12h-74" marker-end="url(#a-back)"/>
+  <path class="feedback" d="M902 166h91" marker-end="url(#a-back)"/>
+  <rect x="924" y="316" width="138" height="142" rx="12" fill="#fff1e2" stroke="#edc195"/>
+  <g text-anchor="middle" fill="#854116">
+    <text x="993" y="349" font-weight="700">回原對話</text>
+    <g font-size="18"><text x="993" y="381">進度</text><text x="993" y="409">阻塞原因</text><text x="993" y="437">驗收結果</text></g>
+  </g>
+</svg>
+</div>
+<figcaption id="draw-caption">圖 1　兩個倉庫共用同一套派工流程，成果各自寫回。圖中每倉兩位代理僅作示意，可並行的數量取決於依賴和可用資源。</figcaption>
+</figure>
+<p>Orca 的負責 Bot 拆單並回報。OMP 代理分別執行和驗收。只驗不改的工單直接核對成果，不需要合併或寫回。</p>
+<h3 id="tools">怎麼選擇工具？</h3>
+<p>先決定要驗證什麼，再為負責的角色提供所需能力。團隊慣例可以寫成 Skill。若需要查詢外部系統或操作測試環境，可以用 MCP 接入合適的工具。實際選擇取決於專案和授權範圍。</p>
+</section>
+<section id="work">
+<h2><span>02</span>哪些工單可以一起做？</h2>
+<p>交辦時說清楚<strong>要改什麼、哪些地方不能動、怎樣算完成</strong>。拆單時，把能單獨驗收的成果分開，並寫明後一張需要用到前一張的哪個結果。</p>
+<div class="example">
+<strong>拆單範例　讓報表支援按月份匯出</strong>
+<p>「使用者可以選月份下載報表。保留現有檔名規則。沒有資料時，下載的檔案仍須包含欄名。」</p>
+</div>
+<figure id="parallel" aria-labelledby="dep-caption">
+<div class="parallel">
+<div><b>A　開發匯出功能</b><small>實作月份篩選，保留既有檔名規則。</small></div>
+<div><b>B　準備測試資料</b><small>準備跨月、有資料及空月份三組樣本。</small></div>
+<svg aria-hidden="true" viewBox="0 0 64 160" preserveAspectRatio="none" fill="none" stroke="#456b7c" stroke-width="2">
+<path d="M0 38H19Q29 38 29 48V112Q29 122 19 122H0M29 80H60" vector-effect="non-scaling-stroke"/>
+<path d="M53 74L61 80L53 86" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+</svg>
+<div class="join"><b>C　整合驗收</b><small>用 B 的樣本驗證 A 的輸出，核對月份、欄名與檔名。</small></div>
+</div>
+<figcaption id="dep-caption">圖 2　先約定欄位格式，A 和 B 就能同時開工。只有 C 需要等兩份成果都可用。</figcaption>
+</figure>
+<p>不同專案也可能共用測試資源。同一專案內，只要工作互相獨立、沒有寫入衝突且資源足夠，就可以並行。若兩張單要修改同一檔案，先安排順序，其他獨立工單仍可推進。</p>
+<details><summary>同一個倉庫可以同時處理幾張單？</summary>
+<p>同一個倉庫只需一個影子倉。每張執行中的工單各領一個工作目錄，也稱為槽位。工單結束時，程式釋放槽位，讓下一張可執行的工單接手。</p>
+<p>獨立工單可以先後交付。若其他工單的變更影響已驗收的內容，合併前要再核對受影響的項目。</p></details>
+</section>
+<section id="progress">
+<h2><span>03</span>怎麼知道工作有沒有往前走？</h2>
+<p>一個事項可能包含多張工單。查看每張單最近完成的動作、產物和時間，才能分辨正在執行、等待資源，或已經停下。</p>
+<table>
+<thead><tr><th scope="col">狀態</th><th scope="col">看哪個訊號</th><th scope="col">接下來怎麼做</th></tr></thead>
+<tbody>
+<tr><th scope="row">執行中</th><td>有新改動、測試輸出或工具回傳。</td><td data-label="下一步">若長時間無變化，核對執行程序及最後一次操作。</td></tr>
+<tr><th scope="row">排隊中</th><td>已知在等哪一張單、哪個檔案或哪項資源。</td><td data-label="下一步">確認何時能釋放資源，讓無關工作先走。</td></tr>
+<tr><th scope="row">外部阻塞</th><td>缺少權限、資料或可用的測試環境。</td><td data-label="下一步">記下負責人、解除條件和下次檢查時間。</td></tr>
+<tr><th scope="row">中斷</th><td>執行程序已結束，工單缺少最終結果。</td><td data-label="下一步">先查已留下的成果及有無其他代理接手，再決定從哪一步恢復。</td></tr>
 </tbody></table>
-<h3>Skill 和 MCP 分開管理</h3>
-<p>工作區規範集中在各區明面的 <code>skills/</code>。F、W 的 Swift App 施工讀 <code>swift-app-style</code> 和 <code>swift-app-team-style-jqy</code>。設計對接使用設計 Skill，報表角色只掛所需報表規範。OMP 的技術棧 Skill 在 <code>~/.omp/agent/skill-sets/{flutter,vue,react}/</code>，由腳本按技術棧傳入。</p>
-<p>Flutter 分析用 dart-run-static-analysis，執行錯誤查 dart-fix-runtime-errors，版面溢出查 flutter-fix-layout-issues，依賴衝突查 dart-resolve-package-conflicts。其他註冊在本機的瀏覽器、Blender 等 MCP 不因存在就要掛給工人。</p></section>
-<section id="work"><h2>03　一次派工怎麼走</h2>
-<ol><li>按工作區及倉名找原需求。F 和 W 的 YC149 是不同倉，ONV 的 main 與 v1 也要分開。列出目標、可改檔、不可改範圍和可重現的驗收點。</li>
-<li>拆單前先看依賴。同倉不同檔可並行；若後單依賴前單輸出，或共用入口、依賴檔有衝突，就明確排先後。只讀檢查可先做。</li>
-<li>預檢先確認倉位置、工單類型、編號和驗收命令。Orca 已派出就不要再手動啟動。需要本機手動操作時，先用下方檢查命令。</li>
-<li>施工方寫回執，獨立審查員按每個驗收點交證據。分析通過、編譯成功、能啟動、功能通過要分開記錄。只有全部適用條件達標才判過。</li></ol>
-<h3>工單示例　·　只驗不改</h3>
-<pre># 劇場頁籤切換
-- 倉：`/替換成新機絕對路徑/project/F/yc149-app`
-- 類型：驗證
-- 分級：一般
-- 裝置：Android 模擬器
-
-## 原始需求
-驗證首頁切往劇場後的目標頁面與錯誤。
-
-## 驗收點
-1. Marionette 點擊劇場，核對搜尋入口出現。
-2. Dart MCP 核對 HomeTheaterView，記錄本輪執行期錯誤。
-3. 返回首頁再切換一次，確認狀態正常。</pre>
-<p>修改單移除驗證類型，填「改的文件」清單。施工確實需要操作 App 才加一整行 <code>- 施工上機：是</code>。腳本按精確文字比對。只驗 H5 時明寫 <code>- 平台：H5</code>；iPhone Safari 另給模擬器 UDID。不要把同一張單同時標成純 Web 和 App。</p>
-<pre>plan="/替換成完整需求目錄"
-~/.omp/agent/scripts/plan-run.sh --check "$plan"
-# 確認未在跑、已授權派工，才執行下一行
-~/.omp/agent/scripts/plan-run.sh "$plan"</pre>
-<p>槽位驗收需核對實際 cwd、目標提交和送驗差異。工作區 verify 若仍指向原倉，結果無效。槽位已提交後，裸用 git diff 可能為空，應查本次送驗差異。合併後若影響受驗內容，重驗受影響的路徑。</p>
-<h3>發版前後</h3>
-<p>先按各區 <code>skills/release-shadow-*/SKILL.md</code> 執行 guard.py 預檢。核對未合併工單、進行中槽位、人工修改和目標分支。無影子倉沿用原發版流程。發版完成並核對遠端後，才依 Skill 用預檢版本與分支執行 --retire。鎖協議不一致或驗證失敗就保留現場，勿手刪影子倉。</p></section>
-<section id="flutter"><h2>04　Flutter 雙 MCP 驗收</h2>
-<div class="flow"><div class="node">本單 Debug App　·　tool/main_marionette.dart</div><div class="arrow">↓　同一個 VM Service，兩邊核對相同實例</div><div class="row"><div><b>Marionette</b><br>connect → 找元素 → tap / 輸入 / 滑動</div><div><b>Dart</b><br>vm_service → widget_inspector → get_runtime_errors</div></div><div class="arrow">↓</div><div class="node">操作一次 → 核對結果 → 逐點留證 → 斷線、卸載、歸還</div></div>
-<table><tr><th>角色／場景</th><th>派工載入方式</th></tr>
-<tr><td>純寫碼</td><td><code>--only-mcp=dart</code>，不載入 Marionette。</td></tr>
-<tr><td>App 上機</td><td>有 Debug 入口、dev dependency 與外掛設定，且工單未排除上機時，驗收和取證使用 <code>--plugin-dir</code> 與 <code>--only-mcp=dart,mobile-check:marionette</code>。施工還要有「施工上機：是」且不屬於 write-only。</td></tr>
-<tr><td>H5、Safari、明確不上機</td><td>按工單標記排除 Marionette。Flutter 仍可使用 Dart 分析。非 Flutter Web 走對應工具。</td></tr>
-<tr><td>每張單檢查</td><td>掛載成功只代表可用。必須再看有效工具呼叫、回傳及驗收結果。Marionette 的 connect 或僅查說明不能當成功操作。</td></tr></table>
-<h3>手動重現　·　僅限腳本未代領的獨立測試</h3>
-<pre># 在 F 工作區根目錄，使用本機已設定的 SDK
-serial=$(node scripts/emu-pool.mjs claim --who yc149-check --pid $$) || exit 1
-# 確認輸出為本次領到的 emulator-*，再進入 App
-cd yc149-app
-fvm flutter pub get --offline
-fvm flutter run -d "$serial" -t tool/main_marionette.dart --dart-define-from-file=config.json</pre>
-<p>上例僅適用 F／YC149。其他倉按各自的 SDK、flavor 和設定檔。Flutter 提供的 VM 位址交給 Marionette connect 的 uri；Dart vm_service 使用 command=connect、appUri。遇協定錯誤再改用對應 ws 位址。確認登入和測試資料符合工單，不對正式資料做有副作用的操作。</p>
-<p>若 DevFS 已斷線或啟動程序退出，停止等候舊 vm.uri，先核對程序和日誌再有限重試。結束後中斷兩邊連線、停止本次程序、卸載本次安裝的套件、移除本次轉發，再從工作區根目錄執行 <code>node scripts/emu-pool.mjs release "$serial" --who yc149-check</code>。包名不確定不可猜測卸載。</p>
-<p class="note">49 個 App 通過 Flutter 前端核心編譯，未逐一完成 APK 和功能驗收。當次包名預檢有 20 個不能直接解析，需走工單備援流程。查 key.properties、Gradle、品牌與語言設定。缺少必要設定要報阻塞。</p></section>
-<section id="progress"><h2>05　怎麼判斷有沒有在做</h2>
-<table><tr><th>疑問</th><th>要看什麼</th></tr>
-<tr><td>工人啟動了嗎</td><td>工單、會話 ID、程序、最新工具開始和結束時間。只有 loading 或 Bot 自述不能證明正在施工。</td></tr>
-<tr><td>在等誰</td><td>先分辨檔案預約、主線依賴、裝置池、Gradle、模型回應或 VM 連線。明列阻塞者、負責人、解除條件與下次檢查時間。</td></tr>
-<tr><td>為何巡查沒叫醒</td><td>分別核對排程是否存在、預檢是否執行、是否判斷該喚醒、事件有沒有送到原對話。勿手動刪除執行中的巡查。</td></tr>
-<tr><td>能否續跑</td><td>先確認沒有有效程序、槽位或持鎖者。核對需求內 .腳本/、腳本版本、回執和已完成項。只有確認為殘留鎖才考慮 --recover。</td></tr>
-<tr><td>成本有降嗎</td><td>查 ~/.omp/agent/dispatch-usage.jsonl，按需求、工單、stage、session 比較。分開列施工、驗收、返工、排隊、工具次數，以及輸入、快取寫入、快取讀取、輸出。並行總耗時看首尾時間。不能直接換算 Claude 20x 週額度。</td></tr></table>
-<p>線上看工單 run.log、回執、審查、證據與用量；新線另看需求內 <code>事件.jsonl</code>、<code>line.run.log</code> 及 <code>~/.omp/run/line-watch/</code>。排程和事件檔只能證明各自那一步。用量帳本不保證即時。</p>
-<p class="note">版本差異：核對時線上 routing.json 的 dart_mcp_required 為 false，線上 omp-stage.py 仍以 safe_mobile 判斷上機；源碼已有 Marionette 計數。若帳本缺欄，不能推論零呼叫。用會話中的成功呼叫核實。更版前先驗證只用 Marionette 時仍會檢查 Dart 證據。</p></section>
-<section id="move"><h2>06　換機，先保全再重建</h2>
-<p>先在舊機停止新派工，等在途工作安全收尾，保存未提交檔案與版本資訊。新機先做隔離驗證，避免兩台機器同時巡查、派發或提交同一需求。</p>
-<h3>需要備份的內容</h3>
-<table><tr><th>位置</th><th>搬移方法與常見遺漏</th></tr>
-<tr><td>~/project/orca-omp-dispatch/</td><td>保存實際工作目錄、Git 版本、差異、未追蹤檔。包括 dispatch、docs、scripts/mobile-check/.mcp.json、.claude-plugin/plugin.json、line.py、line.json 和 shadow.py。只 clone 遠端會漏未提交內容。</td></tr>
-<tr><td>~/project/{F,W,Z,cp,onv}/</td><td>保留 App、skills/、scripts/、工單、未提交修改及各區規則。路徑大小寫以新機為準。ONV 另分 main/onv、v1/onv，CP 為 ty-webapp。保留必要的 .local-deps、.fvmrc、tool/main_marionette.dart、pubspec 及鎖檔。未回收的影子倉需先對帳，不要直接拿舊槽位當新機工作樹。</td></tr>
-<tr><td>Z/.local-deps/</td><td>dx027、dx084、dx097、sf129、sf165 依賴 marionette_flutter_322，相對位置不可變。含原授權、調整說明和舊版 Inspector 相容程式。新機建置、VPS 或 CI 若缺此路徑，解析 dev dependency 也會失敗。</td></tr>
-<tr><td>~/.omp/agent/</td><td>核對 config.yml、models.yml、mcp.json、scripts/dart-mcp.sh、skill-sets/、extensions/。尤其 safe-api 的符號連結指向 ~/project/safe-api，另備份真實來源、will-hooks、狀態擴充。按需加密保存帳本和會話，不把活躍資料庫或鎖直接覆蓋到新機。</td></tr>
-<tr><td>~/.omp/ 與 ~/.orca/</td><td>私下保存 orca-dispatch.json、backup/、Bot 身份、角色、事項及巡查對照。透過 Orca 支援方式遷移，重新核對 Bot ID、對話和本機授權。不要照搬正在跑的 PID 或排程鎖。</td></tr>
-<tr><td>私有設定</td><td>各區 workspace.identity.env、VPS、~/.config/safe-api、端點、別名、簽名設定與 App 設定檔按需加密移交。新機重新登入、重新配置鑰匙圈。文檔與 Git 不存密鑰、token、JKS 內容和真實資料。</td></tr></table>
-<h3>新機安裝順序</h3>
-<ol><li>準備 Git、Bash、Python 3.10+、jq、Node、Bun、OMP、Orca CLI、FVM、Android SDK、platform-tools、Emulator、JDK；iOS 另裝 Xcode 和 Simulator。安裝來源沿用可信發行版，重做模型與裝置權限。</li>
-<li>放回工作區與依賴，檢查所有絕對路徑，尤其舊使用者目錄、pubspec_overrides.yaml、.fvm、safe-api、bot.json 和 SOUL.md。保留公司 Git 原地址，依各區規則還原本地快取，禁止為解依賴繞過 VPS。</li>
-<li>依 .fvmrc 安裝 3.22.2、3.27.4、3.38.3、3.50.0 中實際需要的版本。原機預設 3.27.4。Dart MCP 主程序需支援 mcp-server 的新版 Dart；專案仍用各自 Flutter SDK。確認 3.50.0 存在，因 mobile-check 直接指定此路徑。</li></ol>
-<pre>for v in 3.22.2 3.27.4 3.38.3 3.50.0; do fvm install "$v"; done
-"$HOME/fvm/versions/3.50.0/bin/dart" pub global activate marionette_mcp 1.0.0
-"$HOME/fvm/versions/3.50.0/bin/dart" pub global run marionette_mcp:marionette_mcp --version
-omp config get modelRoles --json
-adb devices</pre>
-<p>還原 <code>~/.omp/agent/scripts/dart-mcp.sh</code> 並確認可執行。<code>mcp.json</code> 的 mcpServers.dart 使用 stdio，command 指向該腳本的新機絕對路徑，args 為空陣列。合併原有設定，不覆蓋其他伺服器。Marionette 保持由 mobile-check 按單注入，避免全域重複載入。</p>
-<pre>cd "$HOME/project/orca-omp-dispatch"
-./dispatch install --dry-run
-# 僅全新安裝且已核對版本時執行
-./dispatch install
-./dispatch status
-~/.omp/agent/scripts/plan-run.sh --version
-~/.omp/agent/scripts/dart-mcp.sh --help</pre>
-<p>先還原 Orca 角色。用 <code>./dispatch update --dry-run --bot 目錄名</code> 核對要掛 yitiaolong 的負責人，確認後再移除 dry-run。各區的重新掛載腳本根據既有 Bot 名稱連結 Skill，遇到同名或缺失要核對，不要複製多份技能。</p>
-<pre>for zone in F W Z cp onv; do
-  (cd "$HOME/project/$zone" || exit 1
-   python3 "skills/release-shadow-$(echo "$zone" | tr '[:upper:]' '[:lower:]')/重新掛載.py")
-done
-# 確認 F、W 舊路徑仍解析到同區 skills，缺少才補相對連結
-for zone in F W; do
-  (cd "$HOME/project/$zone" || exit 1
-   if [ ! -e swift-app-skills ] &amp;&amp; [ ! -L swift-app-skills ]; then
-     ln -s skills swift-app-skills
-   fi
-   test -f swift-app-skills/swift-app-style/SKILL.md || echo "$zone 路徑異常")
-done</pre>
-<h3>換機驗收表</h3><p class="tag">勾選為人工核對記錄。只保留在本頁，重新開啟會清空。可列印或存 PDF 留底。</p>
+<details><summary>顯示進行中，卻看不到新結果？</summary>
+<p>從原事項找到對應工單，查看最近一次執行或驗收的時間。若只看到排隊，查明哪張單持有資源。若程序已結束，先查最後一筆結果和回報紀錄，再決定是否需要恢復，避免重複派工。</p></details>
+<details><summary>驗收通過，為什麼原倉還沒變？</summary>
+<p>先確認工單類型。只驗證的單不會改動原倉。修改單則要逐步核對驗收、合併和寫回。若原倉有人改動同一處，先比對雙方內容，保留未合併的成果，不要整張重做。</p></details>
+<div class="example"><strong>進度回報範例</strong><p>測試資料已備妥。匯出功能已通過跨月測試，空月份仍少了欄名。開發代理正在修正，驗收代理等新版就緒後再核對這一項。</p></div>
+<details><summary>如何比較耗時和 Token 用量？</summary>
+<p>總耗時從交辦算到交付，並行工單重疊的時間只算一次。分開看排隊、實作、驗收和返工，找出哪一步最久。比較相近任務時，將輸入、輸出、快取讀寫分開列，避免把快取讀取量直接換算成費用或訂閱額度。</p></details>
+</section>
+<section id="review">
+<h2><span>04</span>驗收時要看什麼？</h2>
+<p>讓另一位代理按原始需求驗證同一份成果。每個驗收點都列出預期、實際結果與可供複查的證據。以下只示範如何選證據，依專案採用適合的測試方法。</p>
+<ul>
+<li><strong>資料處理</strong>　用已知輸入和預期檔案比對，記錄相差的列與欄位。</li>
+<li><strong>Web</strong>　送出表單後重新載入，確認修改確實保留。</li>
+<li><strong>Flutter</strong>　在測試環境操作畫面，核對互動前後的元件狀態。</li>
+</ul>
+<p>測試報告能回答的問題，直接引用報告。若驗收點涉及版面或外觀，再補能說明差異的畫面。</p>
+<div class="split">
+<div><h3>結果不符</h3><p>註明失敗條件和重現步驟。已有修改權限時，針對缺陷修正後再驗。若原單只允許驗證，先回報問題，另行安排修改。</p></div>
+<div><h3>結果符合</h3><p>核對受驗版本和交付內容。需要複核的工單先確認複核結論。修改單還要查看寫回結果。</p></div>
+</div>
+<p><strong>交付回報</strong>　說明完成了什麼、怎麼驗證、還有哪些限制。將已驗收、已寫回、已提交和已發布分開記錄，提交與發布依團隊授權辦理。</p>
+</section>
+<section id="change">
+<h2><span>05</span>更新或回退時要保留什麼？</h2>
+<ol>
+<li><strong>更新前</strong>　記下使用中的版本、進行中的工單、尚未合併的變更和目前設定。保留可回退的版本。</li>
+<li><strong>更新後</strong>　用小型測試需求走一次派工、驗收、寫回和回報。確認每個步驟都有結果後，再接續未完成的工作。</li>
+<li><strong>需要回退時</strong>　暫停新派工，核對已寫回的檔案，再還原派工程式。專案內容與外部已發生的操作要分別核對，避免重複執行。</li>
+</ol>
+</section>
+<section id="move">
+<h2><span>06</span>換機清單</h2>
+<p>先在舊機停止接新單，確認哪些工單已完成、哪些需要接續。新機驗證完成後，再交接派工與提醒。</p>
 <div id="checks">
-<label><input type="checkbox"> 舊機已停止派工，已核對未交付需求、原倉、影子版本及未追蹤檔。</label>
-<label><input type="checkbox"> 五區工作目錄、Skill 實體、符號連結、模擬器腳本及 .local-deps 可讀。</label>
-<label><input type="checkbox"> 模型角色已授權，Orca 能定位原 Bot 和對話，safe-api 在測試資料上有脫敏。</label>
-<label><input type="checkbox"> dispatch status 的差異已核對，腳本版本與預期一致，沒有兩台機器重複派工。</label>
-<label><input type="checkbox"> 純施工會話無 Marionette，App 驗收有兩套 MCP，H5 和報表角色無額外掛載。</label>
-<label><input type="checkbox"> F／YC149 能切頁、查樹和查錯，Z 舊 SDK、CP 與 ONV 各抽一個上機驗收。</label>
-<label><input type="checkbox"> 兩張獨立工單能並行，阻塞有原因，完成能回報，模擬器已歸還。</label>
-<label><input type="checkbox"> 發版預檢能辨認未合併內容，保留可回退版本。未授權不推送。</label></div>
-<p><b id="count" aria-live="polite">0 / 8 已核對</b>　<button onclick="window.print()">列印核對結果</button></p></section>
-<section id="change"><h2>07　改設定前查哪個檔</h2>
-<table><tr><th>想改的行為</th><th>先核對</th></tr>
-<tr><td>工單與選模</td><td>docs/SKILL.md、scripts/routing.json、omp-stage.py、OMP modelRoles。不要把模型別名當成固定供應商。</td></tr>
-<tr><td>工具與驗收</td><td>ticket-run.sh、mobile-check/、ticket-quality.py、ticket_seal.py、omp-stage.py。調整工具名後，連同成功判定、帳本與報表一起測。</td></tr>
-<tr><td>並行和喚醒</td><td>線上 plan-dispatch.py、plan-group.py、plan-watch.py、item-watch.py。開發中的 line.py、shadow.py、line.json 另驗隔離、合併、失敗恢復及原倉保護。</td></tr>
-<tr><td>安裝範圍</td><td>dispatch 的 FILES、bundle 和本機清單。新檔只有出現在源碼目錄，安裝器不一定會帶走。舊需求的 .腳本/ 仍可能使用先前快照。</td></tr></table>
-<pre>git status --short
-./dispatch status
-./dispatch update --dry-run
-# 先完成隔離測試、確認更新範圍，才執行
-./dispatch update
-./dispatch status</pre>
-<p>先測純施工、施工上機、獨立驗收、H5、同檔等待、非衝突並行和失敗恢復。<code>scripts/dispatch-lab/</code> 用替身做回歸，不能代替真 App 驗收。若更新異常，保留 previous.json，使用 <code>./dispatch rollback</code> 還原上一版受管程式與 Bot 連結；<code>./dispatch reinstall</code> 用於依本機清單重裝同版。兩者都不回退 App 原倉、私人設定或遠端提交。</p>
-<p>每次切換後更新本頁的日期、套件版本、工作區數量、角色條件和測試結果。此次核對的已安裝指紋是 e4ce580b1664f3a5，Build 為 5cc0c0b8fd99f4d1。Drift 為空只說明符合已安裝清單，源碼另有尚未部署的變動。</p></section>
-<section id="lab"><h2>08　APKSim 實驗記錄</h2>
-<p><b>結論：保留 Android 模擬器池。APKSim 不加入正式派工或換機必裝清單。</b></p>
-<p>2026-12-16，Apple Silicon Mac，隔離安裝 Android CLI 1.1.17205650，使用同一份含 Marionette 入口的 F／YC149 Debug APK，版本 1.1.3（113）。四個獨立資料目錄與不同 ADB 端口並行，再以單實例直接啟動對照。</p>
-<table><tr><th>項目</th><th>APKSim</th><th>Android 模擬器池</th></tr>
-<tr><td>環境與安裝</td><td>4/4 ADB 可連，約 0.5 秒。四路同時安裝各約 17.6 秒。</td><td>領用已啟動的模擬器約 0.3 秒。重測安裝約 1.43 秒。</td></tr>
-<tr><td>啟動</td><td>4/4 在 Dart VM 報 mmap failed: 13 (Permission denied)，SIGABRT。單獨重試同樣失敗。</td><td>啟動到取得 VM Service 約 1.38 秒。</td></tr>
-<tr><td>操作與播放</td><td>未到可連線階段，無雙 MCP、圖片或播放結果。</td><td>Marionette 關閉彈窗、切換劇場、進入播放器。Dart MCP 讀到 HomeTheaterView，未報執行期錯誤。存在 ImageInfo 和 Texture，播放器進度 47.821 → 49.327 秒。未判定封面內容或硬解碼品質。</td></tr>
-<tr><td>成本</td><td colspan="2">沒有兩邊都成功的同條件樣本，不能推算記憶體節省、Token 降幅或整輪加速。這次由工具直接測試，沒有派出同模型 A/B 工單。</td></tr></table>
-<p>這是特定 Debug APK 與本機版本的結果。日後重測先核對同一份 APK、SDK、裝置狀態、網路與任務，先通單實例雙 MCP，再比較四路負載。不要為通過實驗放寬主機保護。參考 <a href="https://gist.github.com/tajchert/ccc05e87d94c3ab19b3e986afd504d0a">社區 APKSim 使用與測試說明</a>。</p></section>
-<footer><a href="#arch">回到架構圖 ↑</a>　｜　可離線開啟。搬機前請連同專案和必要私有依賴備份。</footer></main>
-<script>const boxes=[...document.querySelectorAll('#checks input')];function updateCount(){document.getElementById('count').textContent=boxes.filter(x=>x.checked).length+' / '+boxes.length+' 已核對'}boxes.forEach(x=>x.addEventListener('change',updateCount));updateCount()</script>
-</body></html>
+<label><input type="checkbox">已備份原始碼、未提交改動和未追蹤檔案。</label>
+<label><input type="checkbox">已核對工單、驗收證據、尚未寫回的成果和各自的版本。</label>
+<label><input type="checkbox">已還原專案依賴與團隊規範，檢查路徑和連結。</label>
+<label><input type="checkbox">已重新授權需要的角色，確認憑證未寫入文件或版本庫。</label>
+<label><input type="checkbox">已驗證新機可以派工，並能把結果送回原對話。</label>
+<label><input type="checkbox">已用測試工單確認獨立任務可以並行，彼此依賴的工作順序正確。</label>
+<label><input type="checkbox">已核對中斷後的接續方式，取消或完成的工單不會被重新派出。</label>
+<label><input type="checkbox">已確認只有一台機器負責同一批工作，且保留可用的回退版本。</label>
+</div>
+<div class="actions"><output id="count" aria-live="polite">0 / 8 已核對</output><button type="button" id="print">列印或存為 PDF</button></div>
+<p class="fine">勾選狀態只用於本頁。關閉前可列印留存。</p>
+</section>
+</main>
+<footer class="shell"><span>Orca × OMP　／　多專案並行架構與操作手冊</span><a href="#top">回到頁首 ↑</a></footer>
+<script>
+const boxes = Array.from(document.querySelectorAll('#checks input'));
+function countChecked() {
+  document.getElementById('count').textContent = boxes.filter(box => box.checked).length + ' / ' + boxes.length + ' 已核對';
+}
+boxes.forEach(box => box.addEventListener('change', countChecked));
+countChecked();
+document.getElementById('print').addEventListener('click', () => window.print());
+let folded = [];
+window.addEventListener('beforeprint', () => {
+  folded = Array.from(document.querySelectorAll('details:not([open])'));
+  folded.forEach(item => item.open = true);
+});
+window.addEventListener('afterprint', () => folded.forEach(item => item.open = false));
+</script>
+</body>
+</html>
