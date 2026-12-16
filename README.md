@@ -105,6 +105,7 @@ git pull --ff-only
 
 - `./dispatch rollback` 還原前一次更新的受管程式和 Bot 連結，須保留上一份備份。`./dispatch reinstall` 依本機清單重裝同版，適用遺失檔案。遇到未登記的修改先停止，核對差異後再處理。
 - `./dispatch status` 顯示安裝範圍與差異。核對任務進度時，按需求查 `事件.jsonl`、`line.run.log` 和實際工作樹。
+- 私有修改和新版來源改到同一段時，`./dispatch update` 會停下並指出是哪個檔。確認那份私有修改不再需要後，用 `./dispatch update --drop-private scripts/<檔名>` 改採新版來源，其餘私有修改照常保留。
 - 從手動部署接管，先備份並核對現有檔案。相同來源可用 `./dispatch install --adopt --dry-run`。已有私有修改時加 `--baseline /path/to/trusted-old-checkout` 指向改動前的來源。確認後移除 `--dry-run`。安裝器做三方合併，有衝突就停止。只接管清單列出的腳本、Skill 及直接連到該 Skill 的 Bot，私有相依項需自行保存。
 
 ### 卸載與還原

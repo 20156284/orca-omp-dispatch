@@ -11,15 +11,6 @@ from pathlib import Path
 
 import dispatch_usage
 
-# 封存上線前就判「过」、核實沒被手改過的審查，按「需求目錄名/工單名 → 審查雜湊」列在這裡；其餘一律要封存。
-LEGACY = {}
-
-
-def legacy_passed(ticket):
-    ticket = Path(ticket)
-    expected = LEGACY.get(f'{ticket.parent.name}/{ticket.stem}')
-    return expected is not None and expected == digest(review_file(ticket))
-
 
 def digest(path):
     path = Path(path)
@@ -30,6 +21,15 @@ def digest(path):
         for chunk in iter(lambda: stream.read(1 << 20), b''):
             value.update(chunk)
     return value.hexdigest()
+
+
+def fingerprint(path):
+    """证据原件的哈希：文件算内容，目录算里面每个文件的相对路径和内容；不存在回 None。"""
+    path = Path(path)
+    if not path.is_dir():
+        return digest(path)
+    return hashlib.sha256('\n'.join(f'{file.relative_to(path)} {digest(file)}'
+                                    for file in sorted(path.rglob('*')) if file.is_file()).encode()).hexdigest()
 
 
 def original(text):

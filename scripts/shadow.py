@@ -93,12 +93,18 @@ class Slot:
         self.git('checkout', '-q', 'HEAD', '--', '.')
         self.git('clean', '-fdq')
 
+    def unkeep(self):
+        """带进来的忽略文件在槽位里的改动不算数，还原成提交里的版本。"""
+        kept = self.kept()
+        if kept:
+            self.git('checkout', '-q', 'HEAD', '--', *kept)
+
     def save(self, message):
         """槽位里的改动由脚本提交到这张单的分支，没有改动回 None；合并进行中一定提交。"""
-        merging, kept = self.merging(), self.kept()
+        merging = self.merging()
         # 合并进行中主线可能带来这些文件的新版本，不能还原
-        if kept and not merging:
-            self.git('checkout', '-q', 'HEAD', '--', *kept)
+        if not merging:
+            self.unkeep()
         self.git('add', '-A')
         if not merging and self.git('diff', '--cached', '--quiet', ok=(0, 1)).returncode == 0:
             return None
@@ -149,6 +155,8 @@ class Slot:
 
     def merge_main(self):
         """把主线并进这张单的分支，冲突留在文件里等工人解决；回有冲突的文件。"""
+        # 槽位里装依赖时改过的 pubspec.lock 之类先还原，免得挡住主线带来的新版本
+        self.unkeep()
         self.git('merge', '--no-commit', '--no-ff', 'main', ok=(0, 1))
         return self.git('diff', '--name-only', '--diff-filter=U').stdout.split('\n')[:-1]
 

@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""替身 orca（新線用）：把呼叫記進 orca.log，回最基本的結果。"""
+"""替身 orca（新線用）：把呼叫記進 orca.log，回最基本的結果。事項狀態照 item.status 檔的內容，沒有就是進行中。"""
 import json
 import sys
 from pathlib import Path
 
 args = [a for a in sys.argv[1:] if a != '--json']
+status = Path.home().parent / 'item.status'
 with (Path.home().parent / 'orca.log').open('a') as out:
     out.write(' '.join(args).replace('\n', '⏎') + '\n')
 result = ({'bot': 'bot_stub', 'chats': [{'id': 'chat_stub', 'self': True}]} if args[:2] == ['bot', 'chats']
           else {'automation': {'id': 'auto_stub'}} if args[:2] == ['automations', 'create']
           else {'automations': []} if args[:2] == ['automations', 'list']
           else {'items': []} if args[:3] == ['bot', 'item', 'list']
-          else {'item': {'number': 7, 'title': '派工進度', 'status': 'in_progress'}} if args[:2] == ['bot', 'item']
+          else {'item': {'number': 7, 'title': '派工進度', 'status': status.read_text().strip() if status.exists() else 'in_progress'}}
+          if args[:2] == ['bot', 'item']
           else {'ok': True})
 print(json.dumps({'ok': True, 'result': result}, ensure_ascii=False))

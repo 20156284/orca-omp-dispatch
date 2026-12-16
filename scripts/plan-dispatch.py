@@ -1,6 +1,6 @@
 """Preflight once, run each wave by checkout and report once to Orca."""
 import argparse
-from collections import Counter, defaultdict
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import hashlib
@@ -23,6 +23,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--check', action='store_true', help='只檢查工單、波次和衝突')
 parser.add_argument('--run-locked', action='store_true', help=argparse.SUPPRESS)
 parser.add_argument('--recover', action='store_true', help='確認沒有程序在跑後，清掉被中斷留下的鎖')
+parser.add_argument('--resume', action='store_true', help='續跑，和不帶旗標一樣')
 parser.add_argument('directory', type=Path)
 args = parser.parse_args()
 plan = args.directory.resolve()
@@ -41,10 +42,7 @@ def review(ticket):
 
 
 def passed(ticket):
-    state = ticket_seal.sealed(ticket)
-    if state:
-        return state == 'ok'
-    return ticket_seal.legacy_passed(ticket)
+    return ticket_seal.sealed(ticket) == 'ok'
 
 
 def disputed(ticket):
@@ -91,37 +89,7 @@ def summary(start, outcome):
     if reports:
         lines.extend(['', '## 排查紀錄', ''])
         lines.extend(f'- {report.name}' for report in reports)
-    usage = plan / '用量.md'
-    if usage.exists():
-        counts = Counter()
-        totals = [0] * 4
-        missing = 0
-        stages = defaultdict(Counter)
-        for line in usage.read_text().splitlines():
-            model = re.search(r'實際 ([^，]+)', line)
-            if model:
-                counts[model[1]] += 1
-            tokens = re.search(r'快取讀/輸出 (\d+)/(\d+)/(\d+)/(\d+)', line)
-            part = re.search(r' (施工|取證|驗收|診斷|顧問|抽查|複核) 指定 @',line)
-            if part:
-                row=stages[part[1]]
-                row['runs']+=1
-                row['retry']+=int('，返工 1，' in line)
-                if tokens:
-                    row.update(dict(zip(('input','write','read','output'),map(int,tokens.groups()))))
-                else:
-                    row['missing']+=1
-            if tokens:
-                totals = [v + int(n) for v, n in zip(totals, tokens.groups())]
-            elif line.strip():
-                missing += 1
-        lines.extend(['', '## 本需求累計用量（含續跑）', ''])
-        lines.extend(f'- {model} × {number}' for model, number in counts.items())
-        lines.append('- 已記錄輸入 / 快取寫 / 快取讀 / 輸出　' + ' / '.join(map(str, totals)))
-        for phase,r in stages.items():
-            lines.append(f"- {phase} {r['runs']} 次 · 已標記返工 {r['retry']} 次 · 輸入/快取寫/讀/輸出 {r['input']}/{r['write']}/{r['read']}/{r['output']} · 缺明細 {r['missing']}")
-        if missing:
-            lines.append(f'- 另有 {missing} 筆缺少 Token 明細')
+    lines.extend(dispatch_usage.usage_summary(plan))
     lines.extend(['', '逐輪狀態見 plan.run.log，模型及會話見用量.md。'])
     (plan / '匯總.md').write_text('\n'.join(lines) + '\n')
 
@@ -185,7 +153,7 @@ def process(waves):
 
 
 def release_plan_lock(lock):
-    for name in ('flow-v2', 'owner.json', 'started', 'reload', 'await-orca'):
+    for name in ('flow-v2', 'owner.json', 'started', 'reload'):
         (lock / name).unlink(missing_ok=True)
     lock.rmdir()
 
@@ -305,42 +273,32 @@ def snapshot_scripts():
     return copy
 
 
-def await_orca():
-    marker=plan/'.plan.lock/await-orca'
-    if not marker.exists():
-        return
-    import fcntl
-    print('等待 Orca 開啟，沿用原對話及既有證據',flush=True)
-    waited=time.time()
-    (Path.home()/'.omp/run/plan-jobs').mkdir(parents=True,exist_ok=True)
-    with (Path.home()/'.omp/run/plan-jobs/.orca-ready').open('a') as mutex:
-        while marker.exists():
-            # 等太久要留痕：每 30 分鐘記一行，巡查和人看日誌才知道還在等
-            if time.time()-waited>1800:
-                print(f'仍在等待 Orca 開啟（已 {int((time.time()-waited)//60)} 分鐘）',flush=True)
-                waited=time.time()
-            fcntl.flock(mutex,fcntl.LOCK_EX)
-            try:
-                if subprocess.run(['/usr/bin/pgrep','-ix','orca'],stdout=subprocess.DEVNULL).returncode == 0:
-                    status=json.loads(subprocess.check_output([os.environ.get('ORCA_CLI_COMMAND','orca'),'status','--json'],timeout=8))['result']
-                    if status['app']['running'] and status['runtime']['reachable']:
-                        for path,expected in json.loads(marker.read_text()).items():
-                            file=Path(path)
-                            if (hashlib.sha256(file.read_bytes()).hexdigest() if file.is_file() else None)!=expected:
-                                # 不能丟 ValueError：會被下面的 except 吞掉、永遠重試不前進
-                                raise RuntimeError(f'恢復前版本變動，保留成果停止重派：{file}')
-                        marker.unlink()
-                        print('Orca 已連線，接續原派工',flush=True)
-                        return
-            except (OSError,KeyError,ValueError,subprocess.SubprocessError):
-                pass
-            finally:
-                fcntl.flock(mutex,fcntl.LOCK_UN)
-            time.sleep(6)
-    raise RuntimeError('等待標記被移除，拒絕重複啟動')
+def lined():
+    """这条需求走不走新线。routing.json 的 line 列工作区名或「工作区/仓」（相对 ~/project）：
+    工单的仓全在名单里才走；只有一部分在就拒派，同一个仓不能新旧线混跑。"""
+    listed = json.loads((scripts / 'routing.json').read_text()).get('line', ())
+    repos = {Path(found).resolve() for ticket in tickets
+             for found in re.findall(r'(?m)^- 倉：`(/[^`\n]+)`[ \t]*$', ticket.read_text().split('\n## 第 ', 1)[0])}
+    roots = [Path.home() / 'project' / name for name in listed]
+    # macOS 的 resolve() 保留呼叫者的大小寫。只認磁碟上確實相同的目錄。
+    def included(repo):
+        for root in roots:
+            if root == repo or root in repo.parents:
+                return True
+            for parent in (repo, *repo.parents):
+                if str(parent).casefold() == str(root).casefold() and parent.exists() and root.exists() and root.samefile(parent):
+                    return True
+        return False
+    inside = {repo for repo in repos if included(repo)}
+    if inside and inside != repos:
+        raise ValueError('這條需求的倉一部分走新線、一部分走舊線，請按倉拆成兩條需求：' + '、'.join(sorted(repo.name for repo in repos - inside)))
+    return bool(inside)
 
 
 def launch():
+    if not args.run_locked and lined():
+        # 新线自己管续跑和清锁，--recover 当续跑
+        os.execv(sys.executable, [sys.executable, '-B', str(scripts / 'line.py'), 'preview' if args.check else 'start', str(plan)])
     if args.recover:
         recover()
         return
@@ -350,7 +308,6 @@ def launch():
             raise ValueError('缺少需求鎖')
         (plan / '.plan.lock/owner.json').write_text(json.dumps(dict(pid=os.getpid(), started=time.time())))
         try:
-            await_orca()
             waves = schedule()
         except Exception:
             release_plan_lock(plan / '.plan.lock')

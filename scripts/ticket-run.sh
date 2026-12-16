@@ -29,9 +29,9 @@ repo=$(grep -m1 -oE '倉：`/[^`]+`' "$ticket" | sed -E 's/^倉：`(.*)`$/\1/')
 dir=$(dirname "$ticket") base=$(basename "$ticket" .md)
 receipt="$dir/回執-$base.md" review="$dir/審查-$base.md" log="$dir/$base.run.log" lock="$dir/.$base.lock"
 mkdir "$lock" 2>/dev/null || { echo "这张工单已经有工人在做：$lock" >&2; exit 3; }
-# 「- 類型：驗證」只驗不改，不派施工工人
+# 「- 類型：驗證」只验不改，不派施工工人；补证、接口取证、专案对比同样只验不改
 verify_only=
-grep -qE '^- (類型|类型)：(驗證|验证)' "$ticket" && verify_only=1
+grep -qE '^- (類型|类型)：(驗證|验证|補證|补证|接口取證|接口取证|專案對比|专案对比)' "$ticket" && verify_only=1
 # 「- 上機放行：adb input」是 Will哥 逐单批准的，只给这张单放行 adb input
 grep -qE '^- (上機放行|上机放行)：adb input' "$ticket" && export TICKET_ADB_INPUT=1
 evidence_dir="$dir/證據/$base"
@@ -240,7 +240,7 @@ work() {
 - App：用 \`python3 '$stage' app-run ${evidence_dir} -d ${serial}${define}${app_target}\` 起 debug 版并等 VM 地址：它在后台起 flutter run（日志 ${evidence_dir}/run.log，进程号 ${evidence_dir}/run.pid），等到地址就印出来（也写在 ${evidence_dir}/vm.uri，就是 appUri）。等的同时它看进程还在不在、日志有没有断线或启动失败，失败自动收掉重来，最多三次；三次都不行会回非零并印原因，这时把原因和日志路径如实写进结论，不要自己用 sleep 或 until 空等，也不要另起 flutter run。safe_mobile 的 app 填 App。
 - ${entry_rule}。
 - ${budget_rule}。
-- dart MCP 必用：先调 \`mcp__dart_vm_service\`（command: connect，appUri）连上，再每打开一个相关页面调一次 \`mcp__dart_get_runtime_errors\`（appUri），溢出、报错都在这里看；看布局用 \`mcp__dart_widget_inspector\`；要刷新页面用 \`mcp__dart_hot_reload\`，不重新 flutter run、不重新编译。结论里贴 get_runtime_errors 的返回，没贴等于没验。
+- dart MCP 必用：先调 \`mcp__dart_vm_service\`（command: connect，appUri）连上，再每打开一个相关页面调一次 \`mcp__dart_get_runtime_errors\`（appUri），溢出、报错都在这里看；看布局、读 safe_mobile 和 Marionette 都读不到的文字（toast、浮层）用 \`mcp__dart_widget_inspector\` 读 Widget 树，不用截图比对像素；要刷新页面用 \`mcp__dart_hot_reload\`，不重新 flutter run、不重新编译。结论里贴 get_runtime_errors 的返回，没贴等于没验。
 - dart MCP 连线的已知报错：参数名必须是 appUri（写成 uri、vmServiceUri 报 No URI provided）；报 Unsupported URL scheme 就把地址的 http 改成 ws、末尾加 ws；只连本单 vm.uri 里的 App，\`dtd\` 列出的别的仓的实例不连。只连上、只查说明、报错的调用不算数。
 - H5：\`flutter run -d web-server${define} --web-hostname 0.0.0.0 --web-port <空闲端口>\`，再 \`adb -s ${serial} shell am start -a android.intent.action.VIEW -d http://10.0.2.2:<端口>/ com.android.chrome\`，safe_mobile 的 app 填 Web；第一次 screen 只看到一个铺满网页区的按钮，tap 它打开 Flutter 无障碍树，之后就能看到页面元素。
 - 系统桌面和桌面弹出的对话框（例如 Chrome 加入主画面后的「新增」确认框）safe_mobile 的 app 填 Home：直接 screen、tap；回桌面用 launch Home（它会按 Home 键），再 screen 找图标、tap 打开。
@@ -292,7 +292,8 @@ $worker_device" >>"$log" 2>&1
   else
     unset TICKET_SCOPE
     evidence="$dir/取證-$base.md"
-    if python3 "$quality" split "$ticket"; then
+    # 带着交代的验收（只重验受影响的点、沿用已通过的点）只验该验的，不另跑一场完整取证
+    if [ -z "${TICKET_REVIEW_NOTE-}" ] && python3 "$quality" split "$ticket"; then
       : >"$evidence"
       python3 "$stage" 取證 "$ticket" --config "$output_config" --auto-approve --max-time 25m "${review_tools[@]}" "${skills[@]}" "你是獨立介面測試員。只讀工單 $ticket 和回執 ${receipt}，不能改程式、工單或審查。${test}按原始驗收點實測，逐點把步驟、實際結果、可複核結構或證據路徑、錯誤及未測項寫入 ${evidence}。禁止假設通過，不代替最終審查。已確認失敗即保留證據。限一次完整測試。
 $check
@@ -305,6 +306,10 @@ $device" >>"$log" 2>&1
 $rules"
       fi
     fi
+    # Flutter 上机验收：交卷前自查 Dart MCP 证据，缺哪一步趁 App 还开着补
+    dart_self=
+    [ "$stack" = flutter ] && [ -z "$static" ] && dart_self="
+- 上過機的單交卷前再跑一次 python3 '$stage' dart-check '$ticket'：印「缺：…」就趁 App 還開著補做那一步（讀執行期錯誤用 mcp__dart_get_runtime_errors，讀 Widget 樹用 mcp__dart_widget_inspector 的 get_widget_tree），印「過」才交卷。"
     review_prompt="$review_prompt
 - 若本單已有先前驗收證據，先盤點證據目錄、操作紀錄和當前版本。沿用同版本已核實結果，僅補未覆蓋項及必要獨立抽核；禁止重做有副作用的操作，狀態不明先查證。
 - 引用完整實際路徑，不用省略號。逐張對照自檢明細、原始需求與可重現的實測證據。不得忽略有關錯誤或把缺失證據當作通過。編譯失敗或條件未覆蓋不可通過。禁止把明確外部阻塞當成代碼缺陷反覆重派，若確實無法核實首行寫阻塞，列出喚醒條件。
@@ -313,32 +318,41 @@ $rules"
 - ${look}整倉編譯不過時：不是本單造成的就判「阻塞」並寫喚醒條件（例如「主工作樹 verify 0 error」）；本單自己的改動要動清單外的檔才判「需改工单」。
 - 按工單「驗收點」的編號逐條各寫一行「- 驗收點 n｜通過／不適用／未驗｜證據或理由」，一條不漏、不重號。通過的寫證據檔完整路徑、倉內檔案路徑或反引號包住的命令，引用的檔必須存在；有任何一條未驗就不能判过；「不適用」只用在工單該點寫明「不適用條件」且條件成立時。合驗每張工單一節「## 工單檔名.md」，節內寫這張的逐點行。只對本批做結論。
 - 打回時另起一行寫「打回類型：介面」或「打回類型：邏輯」（間距、顏色、文案、對齊算介面；判斷、狀態、資料錯算邏輯）。
-- 交卷前跑一次 python3 '$quality' lint '$ticket'，它只查結構；有問題就改審查到通過再結束。"
+- 交卷前跑一次 python3 '$quality' lint '$ticket'，它只查結構；有問題就改審查到通過再結束。$dart_self"
     [ -z "${TICKET_REVIEW_NOTE-}" ] || review_prompt="$review_prompt
 - ${TICKET_REVIEW_NOTE}"
     python3 "$stage" 驗收 "$ticket" --config "$output_config" --auto-approve --max-time 60m "${review_tools[@]}" "${skills[@]}" "$review_prompt
 $device" >>"$log" 2>&1
     if [ "$?" -ne 0 ] || [ ! -s "$review" ]; then
       printf '審查中斷\n看日志 %s\n' "$log" >"$review"
-    elif ! python3 "$quality" validate "$ticket" >>"$log" 2>&1; then
-      # 結構檢查擋下：同一輪自動補驗一次，只補缺的點；再不過就停，不算程式返工
-      problem=$(head -1 "$review")
-      printf '結構檢查未過，自動補驗一次：%s\n' "$problem" >>"$log"
-      python3 "$stage" 驗收 "$ticket" --config "$output_config" --auto-approve --max-time 30m "${review_tools[@]}" "${skills[@]}" "$review_prompt
-- 這是補驗：上一份審查被結構檢查擋下（${problem}）。已核實的結果沿用，只補缺的驗收點、改正格式，不重做有副作用的操作；整份重寫到 ${review}。
-$device" >>"$log" 2>&1
-      if [ "$?" -ne 0 ] || [ ! -s "$review" ]; then
-        printf '審查中斷\n補驗沒有完成，看日志 %s\n' "$log" >"$review"
-        rmdir "$lock"
-        exit 1
-      fi
+    else
+      # 结构检查挡下，或判过但上机证据缺 Dart MCP 的那一步：同一轮自动补验一次，只补缺的；再不过就停，不算程序返工
+      redo=
       if ! python3 "$quality" validate "$ticket" >>"$log" 2>&1; then
-        echo '補驗後仍未取得有效驗收結論' >>"$log"
-        if grep -Eq '^(过|過)[[:space:]]*$' <(head -1 "$review"); then
-          printf '審查中斷：證據檢核器異常，請核對日誌。\n' >"$review"
+        problem=$(head -1 "$review")
+        printf '結構檢查未過，自動補驗一次：%s\n' "$problem" >>"$log"
+        redo="上一份審查被結構檢查擋下（${problem}）。已核實的結果沿用，只補缺的驗收點、改正格式"
+      elif grep -Eq '^(过|過)[[:space:]]*$' <(head -1 "$review") && ! lack=$(python3 "$stage" dart-check "$ticket" 2>>"$log"); then
+        printf '上機證據%s，自動補驗一次\n' "$lack" >>"$log"
+        redo="上一份審查判過，但上機證據${lack}。重新起 App、連上後只補這一步並寫進對應驗收點的依據，其餘已核實的結果沿用"
+      fi
+      if [ -n "$redo" ]; then
+        python3 "$stage" 驗收 "$ticket" --config "$output_config" --auto-approve --max-time 30m "${review_tools[@]}" "${skills[@]}" "$review_prompt
+- 這是補驗：${redo}，不重做有副作用的操作；整份重寫到 ${review}。
+$device" >>"$log" 2>&1
+        if [ "$?" -ne 0 ] || [ ! -s "$review" ]; then
+          printf '審查中斷\n補驗沒有完成，看日志 %s\n' "$log" >"$review"
+          rmdir "$lock"
+          exit 1
         fi
-        rmdir "$lock"
-        exit 1
+        if ! python3 "$quality" validate "$ticket" >>"$log" 2>&1; then
+          echo '補驗後仍未取得有效驗收結論' >>"$log"
+          if grep -Eq '^(过|過)[[:space:]]*$' <(head -1 "$review"); then
+            printf '審查中斷：證據檢核器異常，請核對日誌。\n' >"$review"
+          fi
+          rmdir "$lock"
+          exit 1
+        fi
       fi
     fi
   fi

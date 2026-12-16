@@ -90,7 +90,6 @@ def run():
     root = Path.home() / '.omp/agent/sessions'
     record = next(root.glob('*/*_' + session + '.jsonl'), None)
     models, levels, skills, usage = set(), set(), set(), []
-    mobile = 0
     # 封版副本、槽位：工具呼叫碰到真倉絕對路徑的次數（路徑後不能再接檔名字元，免得誤中同名前綴的倉）
     real = os.environ.get('TICKET_REAL_REPO')
     # 認「project/<區>/<倉>」這一段：~/、$HOME/、絕對路徑寫法都數得到；前面或後面接檔名字元的（副本目錄名）不算
@@ -101,8 +100,7 @@ def run():
         r'(?<![\w.-])' + form + r'(?![\w.-])'
         for form in (re.escape(segment), r'(?:\.\./)+' + re.escape(Path(real).name), re.escape('/'.join(Path(real).parts[-2:]))))
     touched = dict(real=0, config=0)
-    dart = dict(errors=0, tree=0, other=0, marionette=0)
-    waiting = {}
+    dart, mobile, web_only = dart_count(record)
     if record:
         with record.open() as stream:
             for line in stream:
@@ -113,11 +111,6 @@ def run():
                 if event.get('type') == 'thinking_level_change':
                     levels.add(event.get('thinkingLevel') or '?')
                 message = event.get('message') or {}
-                if message.get('role') == 'toolResult':
-                    if message.get('toolCallId') in waiting and dart_ok(message):
-                        for kind in waiting[message['toolCallId']]:
-                            dart[kind] += 1
-                    continue
                 if message.get('role') != 'assistant':
                     continue
                 if message.get('model'):
@@ -127,11 +120,8 @@ def run():
                 for call in message.get('content') or []:
                     if not isinstance(call, dict) or call.get('type') != 'toolCall':
                         continue
-                    mobile += call.get('name') == 'safe_mobile'
                     if real and (use := real_use(call, real_pattern)):
                         touched[use] += 1
-                    if kinds := dart_kinds(call):
-                        waiting[call.get('id')] = kinds
                     source = (call.get('arguments') or {}).get('path', '')
                     if isinstance(source, str) and source.startswith('skill://'):
                         skills.add(source.split('/')[2])
@@ -147,6 +137,7 @@ def run():
             stage=stage,role=role,retry=retry,model=observed,level=thinking,status=status,
             tokens=totals if usage else None,calls=len(usage),initial=initial,
             seconds=elapsed,queued=queued,session=session,skills=sorted(skills),mobile=mobile,marionette=marionette,dart=dart,
+            **({'web_only': True} if web_only else {}),
             real=touched['real'] if real else None,real_config=touched['config'] if real else None,
             tier=route and route['tier'],policy=route and route['policy'],arm=route and route['arm'],
             route_sha=ticket_seal.digest(route_path),
@@ -257,8 +248,37 @@ def dart_ok(result):
         r'(?im)^(?:error\b|failed to\b|no (?:uri provided|connected|active|running|dtd)|.{0,120}(?:websocketexception|not connected|failed to connect))', text)
 
 
+def dart_count(record):
+    """会话档里的上机操作数：成功的 Dart MCP、Marionette 有效呼叫按类别计，另回 safe_mobile 的呼叫数，
+    和这一场是不是只在浏览器里验网页版（safe_mobile 点名的只有 ticket-run.sh 给浏览器、桌面起的 Web、Home：没有 VM 可连；
+    别的名字都当上过机）。没有会话档全是 0。"""
+    dart, waiting, mobile, named = dict(errors=0, tree=0, other=0, marionette=0), {}, 0, set()
+    if record is None:
+        return dart, mobile, False
+    with record.open() as stream:
+        for line in stream:
+            try:
+                message = json.loads(line).get('message') or {}
+            except ValueError:
+                continue
+            if message.get('role') == 'toolResult':
+                if dart_ok(message):
+                    for kind in waiting.get(message.get('toolCallId'), ()):
+                        dart[kind] += 1
+            elif message.get('role') == 'assistant':
+                for call in message.get('content') or []:
+                    if isinstance(call, dict) and call.get('type') == 'toolCall':
+                        if call.get('name') == 'safe_mobile':
+                            mobile += 1
+                            named.add((call.get('arguments') or {}).get('app'))
+                        if kinds := dart_kinds(call):
+                            waiting[call.get('id')] = kinds
+    return dart, mobile, bool(named - {None}) and named <= {'Web', 'Home', None}
+
+
 def dart_missing(ticket):
-    """Flutter 倉上機驗收或取證缺哪些 Dart MCP 證據：要一次成功讀執行期錯誤；有介面驗收點另要一次成功讀 Widget 樹。"""
+    """Flutter 倉上機驗收或取證缺哪些 Dart MCP 證據：要一次成功讀執行期錯誤；有介面驗收點另要一次成功讀 Widget 樹。
+    只在浏览器里验网页版的那几场没有 VM 可连，不算上过机。"""
     ticket = Path(ticket).resolve()
     text = ticket.read_text()
     repo = re.search(r'倉：`(/[^`]+)`', text)
@@ -277,9 +297,15 @@ def dart_missing(ticket):
             if row.get('stage') == '施工':
                 total = dict.fromkeys(total, 0)
             elif row.get('stage') in ('取證', '驗收'):
-                total['mobile'] += (row.get('mobile') or 0) + (row.get('marionette') or 0)
+                total['mobile'] += (0 if row.get('web_only') else row.get('mobile') or 0) + (row.get('marionette') or 0)
                 for kind, count in (row.get('dart') or {}).items():
                     total[kind] += count
+    # 验收员交卷前在会话里自查时，这一场到现在为止的也算（账本要等会话结束才有它的一行）
+    session = os.environ.get('TICKET_SESSION')
+    live, mobile, web_only = dart_count(next((Path.home() / '.omp/agent/sessions').glob(f'*/*_{session}.jsonl'), None) if session else None)
+    total['mobile'] += (0 if web_only else mobile) + live.pop('marionette')
+    for kind, count in live.items():
+        total[kind] += count
     if not total['mobile']:
         return []
     missing = ['讀執行期錯誤'] * (not total['errors'])
@@ -338,10 +364,11 @@ def real_touch(ticket, since):
 
 
 def dart_check(ticket):
-    """判過前檢查：印「過」或「缺：…」；缺且 dart_mcp_required 開著才回非零。"""
+    """判过前检查：印「過」或「缺：…」；缺而且这张单的工作区开着 dart_mcp_required（true 是全开，或列工作区名）才回非零。"""
     missing = dart_missing(ticket)
     print('缺：' + '、'.join(missing) if missing else '過')
-    return int(bool(missing) and switch('dart_mcp_required', False))
+    required = switch('dart_mcp_required', False)
+    return int(bool(missing) and (required is True or Path(ticket).resolve().parent.parent.parent.name in (required or ())))
 
 
 LOST = re.compile(r'Lost connection to device|DevFS\S*:? .*(?:[Ff]ail|[Ee]xception)|Failed to create DevFS'

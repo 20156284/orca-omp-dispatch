@@ -1,4 +1,5 @@
-# 新線回歸：影子倉與槽位、同檔依序、編譯閘、獨立驗收、腳本提交與合併、原倉人工改動保護、中斷恢復、上機證據、Orca 回報與預檢。不連模型，只動隔離目錄。
+# 新線回歸：影子倉與槽位、同檔依序、編譯閘、獨立驗收、腳本提交與合併、原倉人工改動保護、中斷恢復、上機證據、Orca 回報與預檢、
+# 高風險複核、沿用已通過的驗收點、依賴檔改動、入口導流與歸檔、接管舊需求。不連模型，只動隔離目錄。
 LAB=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 S=$LAB/..
 ROOT=${LAB_RUN:-$HOME/.omp/run/dispatch-lab}/line
@@ -29,10 +30,11 @@ fresh() { rm -rf "$HOME/project/T" && mkdir -p "$REPO" && printf 'a1\na2\na3\na4
   fi
   (cd "$REPO" && git init -q && git add -A && git -c user.name=lab -c user.email=lab@x commit -qm init)
   : >"$STUB_LOG"; : >"$ORCA_LOG"; HEAD0=$(git -C "$REPO" rev-parse HEAD); }
-plan_of() { echo "$HOME/project/T/_tickets/需求-$1"; }
-# mk <需求> <單號> <波次> <檔…>；不給檔就是驗證單；EXTRA 是多加的一行表頭，POINT 是多加的第二條驗收點
+# 全部做完的需求會被移到 _archive：在那邊就回那邊的路徑
+plan_of() { local p=$HOME/project/T/_tickets/需求-$1; [ -d "$p" ] || [ ! -d "$HOME/project/T/_archive/需求-$1" ] || p=$HOME/project/T/_archive/需求-$1; echo "$p"; }
+# mk <需求> <單號> <波次> <檔…>；不給檔就是驗證單；EXTRA 是多加的表頭，POINT 是多加的第二條驗收點，TIER 是分級（不給是一般）
 mk() { local plan=$(plan_of "$1") n=$2 wave=$3; shift 3; mkdir -p "$plan"
-  { printf '# 測試單\n- 倉：`%s`\n- 分級：一般\n- 波次：%s\n' "$REPO" "$wave"; [ -z "${EXTRA-}" ] || printf '%s\n' "$EXTRA"
+  { printf '# 測試單\n- 倉：`%s`\n- 分級：%s\n- 波次：%s\n' "$REPO" "${TIER:-一般}" "$wave"; [ -z "${EXTRA-}" ] || printf '%s\n' "$EXTRA"
     if [ $# = 0 ]; then printf -- '- 類型：驗證\n'; else printf -- '- 改的文件：\n'; for f in "$@"; do printf '  - `%s`\n' "$f"; done; fi
     printf '\n## 原始需求\n照清單修改\n\n## 驗收點\n1. 清單內的檔案已照需求修改\n'; [ -z "${POINT-}" ] || printf '2. %s\n' "$POINT"; } >"$plan/工單-$n-測試.md"; }
 ctl() { local plan=$(plan_of "$1"); rm -f "$plan"/ctl.json.*.n; printf '%s' "$2" >"$plan/ctl.json"; }
@@ -52,12 +54,14 @@ calls() { awk -v k="需求-${1%/*}/工單-${1#*/}-測試" -v s="$2" '$2==k && $3
 ev() { jq -r --arg t "工單-$2-測試" --arg e "$3" 'select(.ticket==$t and .e==$e) | .at' "$(plan_of "$1")/事件.jsonl" | head -1; }
 # marked <需求/單號> <種類> <記號>：這次呼叫的提示詞裡帶了那段話
 marked() { awk -v k="需求-${1%/*}/工單-${1#*/}-測試" -v s="$2" -v w="$3" '$2==k && $3==s && $4==w {f=1} END{exit !f}' "$STUB_LOG"; }
-# finished <需求> [結果]：等這條需求寫下收尾（可指定「全部完成」或「暫停」），最多 30 秒
-finished() { for _ in $(seq 1 300); do tail -1 "$(plan_of "$1")/事件.jsonl" 2>/dev/null | grep -q "\"e\": \"finished\", \"outcome\": \"${2-}" && return 0; sleep 0.1; done; return 1; }
+# finished <需求> [結果]：等這條需求寫下收尾（可指定「全部完成」或「暫停」），最多 30 秒；全部完成的等到歸檔做完
+finished() { for _ in $(seq 1 300); do tail -1 "$(plan_of "$1")/事件.jsonl" 2>/dev/null | grep -q "\"e\": \"finished\", \"outcome\": \"${2-}" \
+  && { [ "${2-}" != 全部完成 ] || [ -d "$HOME/project/T/_archive/需求-$1" ]; } && return 0; sleep 0.1; done; return 1; }
 # said <字樣>：等替身 orca 的紀錄出現這段字，最多 15 秒
 said() { for _ in $(seq 1 150); do grep -q -- "$1" "$ORCA_LOG" && return 0; sleep 0.1; done; return 1; }
 owner_of() { cat "$(plan_of "$1")/.line.lock"; }
 events() { jq -r --arg t "工單-$2-測試" 'select(.ticket==$t) | .e' "$(plan_of "$1")/事件.jsonl" | grep -v '^stage' | tr '\n' ' '; }
+modes() { jq -r 'select(.e=="stage") | .mode' "$(plan_of "$1")/事件.jsonl" | tr '\n' ' '; }
 why() { jq -r 'select(.e=="stopped") | .why' "$(plan_of "$1")/事件.jsonl" | tail -1; }
 before() { python3 -c 'import sys; sys.exit(not float(sys.argv[1]) < float(sys.argv[2]))' "$1" "$2" 2>/dev/null; }
 ok() { if eval "$2"; then echo "  ✓ $1"; else echo "  ✗ $1"; FAIL=1; fi; }
@@ -257,11 +261,13 @@ acts die die die ok; up
 ok "三次都起不來：退出碼 1、不再等，用時 $took 秒：$(tail -1 "$ROOT/app.err")" '[ $code = 1 ] && [ -z "$uri" ] && [ -f "$A/run-失敗3.log" ] && [ ! -f "$A/vm.uri" ] && [ $took -lt 25 ]'
 
 echo "===== L23 上機證據：Marionette 的有效操作也算上過機；只連線、失敗的操作不算"
-fresh flutter; mk L23 1 1 lib/a.dart; mk L23 2 1 lib/b.dart; mk L23 3 1 a.txt
+# 多留一張判阻塞的單 4：需求沒全做完就不歸檔，下面才能按需求目錄查帳本
+fresh flutter; mk L23 1 1 lib/a.dart; mk L23 2 1 lib/b.dart; mk L23 3 1 a.txt; mk L23 4 1 b.txt
 tap='["mcp__mobile_check_marionette_tap",{"text":"我的"},true]' link='["mcp__mobile_check_marionette_connect",{"uri":"ws://x"},true]'
 ctl L23 '{"工單-1-測試":{"edits":[["lib/a.dart","","// 甲\n"]],"calls":['"$link,$tap"']},
 "工單-2-測試":{"edits":[["lib/b.dart","","// 乙\n"]],"calls":['"$link,$tap"',["mcp__dart_get_runtime_errors",{"appUri":"ws://x"},true]]},
-"工單-3-測試":{'"$one"',"calls":['"$link"',["mcp__mobile_check_marionette_tap",{"text":"我的"},false],["bash",{"command":"mcp__mobile_check_marionette_get_logs"},true]]}}'
+"工單-3-測試":{'"$one"',"calls":['"$link"',["mcp__mobile_check_marionette_tap",{"text":"我的"},false],["bash",{"command":"mcp__mobile_check_marionette_get_logs"},true]]},
+"工單-4-測試":{"edits":[["b.txt","","b2\n"]],"review":["阻塞"]}}'
 go L23
 proof() { python3 -B "$S/omp-stage.py" dart-check "$(plan_of L23)/工單-$1-測試.md"; }
 used() { grep "工單-$1-測試 驗收" "$(plan_of L23)/用量.md" | grep -o 'Marionette [0-9]*'; }
@@ -407,6 +413,174 @@ ok "退出碼 0；帶著會話號、工作目錄在槽位外的（pid $staged）
 ok "不帶會話號、工作目錄在槽位裡的（pid $slotted）已收掉，只有歸還槽位管得到它" 'gone $slotted'
 ok "兩樣都不沾的同名程序沒有被動" 'kill -0 $outside'
 kill $outside; wait $outside 2>/dev/null
+
+echo "===== L34 高風險單：驗收過了再複核，同意才合併；不同意停下，工單沒改不重派，改了工單從施工重來並重新複核"
+fresh; TIER=高風險 mk L34 1 1 a.txt; ctl L34 '{"工單-1-測試":{'"$one"'}}'
+go L34; code=$?
+ok "退出碼 0，各階段：$(modes L34)" '[ $code = 0 ] && [ "$(modes L34)" = "--write-only --single-review 複核 " ]'
+ok "複核報告首行「$(head -1 "$(plan_of L34)/複核-工單-1-測試.md")」，在驗收之後、合併之前，匯總列了報告" '[ "$(head -1 "$(plan_of L34)/複核-工單-1-測試.md")" = 同意 ] && before "$(at L34/工單-1-測試 驗收 end)" "$(at L34/工單-1-測試 複核 start)" && before "$(at L34/工單-1-測試 複核 end)" "$(ev L34 1 merged)" && grep -q "複核-工單-1-測試.md" "$(plan_of L34)/匯總.md"'
+fresh; TIER=高風險 mk L34B 1 1 a.txt; ctl L34B '{"工單-1-測試":{'"$one"',"second":["不同意","同意"]}}'
+go L34B; code=$?
+ok "複核不同意：停下（$(why L34B)），原倉不動" '[ $code = 1 ] && [ "$(calls L34B/1 複核)" = 1 ] && [ -z "$(git -C "$REPO" status --short)" ]'
+go L34B
+ok "工單沒改重跑不再派：$(why L34B)" '[ "$(calls L34B/1 施工)$(calls L34B/1 驗收)$(calls L34B/1 複核)" = 111 ]'
+echo '補充：照複核意見修' >>"$(plan_of L34B)/工單-1-測試.md"; go L34B; code=$?
+ok "改了工單：從施工重來、重新驗收、重新複核，同意後合併寫回" '[ $code = 0 ] && [ "$(calls L34B/1 施工)$(calls L34B/1 驗收)$(calls L34B/1 複核)" = 222 ] && [ "$(head -1 "$REPO/a.txt")" = a1-單1 ]'
+
+echo "===== L35 阻塞解除後重驗：上一輪已通過的驗收點，代碼、文字、證據原件都沒變就由腳本沿用，只驗其餘的，也不另跑取證；證據被改過的不沿用"
+fresh; EXTRA=$'- 驗收分工：一般介面\n- 難度：一般' POINT='列表第二行照設計稿顯示' mk L35 1 1 a.txt
+ctl L35 '{"工單-1-測試":{'"$one"',"review":["阻塞","过"],"pass_points":[1]}}'
+go L35
+ok "第一輪：取證一次、驗收判阻塞，記下已通過的驗收點 $(jq -c 'select(.e=="reviewed") | (.points // {} | keys)' "$(plan_of L35)/事件.jsonl")" '[ "$(calls L35/1 取證)$(calls L35/1 驗收)" = 11 ] && [ "$(jq -c "select(.e==\"reviewed\") | (.points | keys)" "$(plan_of L35)/事件.jsonl")" = "[\"1\"]" ]'
+echo 條件已滿足 >"$(plan_of L35)/解除阻塞-工單-1-測試.md"; go L35; code=$?
+ok "解除阻塞後：沿用驗收點 $(jq -c 'select(.e=="carried") | .points' "$(plan_of L35)/事件.jsonl")，提示詞帶了原行，沒有再跑取證、沒有重新施工" '[ $code = 0 ] && [ "$(jq -c "select(.e==\"carried\") | .points" "$(plan_of L35)/事件.jsonl")" = "[\"1\"]" ] && marked L35/1 驗收 carry && [ "$(calls L35/1 取證)$(calls L35/1 驗收)$(calls L35/1 施工)" = 121 ]'
+fresh; POINT='列表第二行照設計稿顯示' mk L35B 1 1 a.txt
+ctl L35B '{"工單-1-測試":{'"$one"',"review":["阻塞","过"],"pass_points":[1]}}'
+go L35B; echo 被改過 >>"$(plan_of L35B)/證據/工單-1-測試/p1.txt"; echo 條件已滿足 >"$(plan_of L35B)/解除阻塞-工單-1-測試.md"; go L35B; code=$?
+ok "證據原件被改過：不沿用，整張重驗" '[ $code = 0 ] && [ -z "$(jq -c "select(.e==\"carried\")" "$(plan_of L35B)/事件.jsonl")" ] && ! marked L35B/1 驗收 carry'
+
+echo "===== L36 主線併入依賴檔的改動：只動 dev_dependencies、原有套件版本沒變、驗收入口沒用到就不重驗；實際依賴變了或驗收入口用到才重驗"
+# lock <http 的版本> [多一個 dev 套件]；yaml [多一個 dev 套件]
+lock() { printf '# lock\npackages:\n  http:\n    dependency: "direct main"\n    source: hosted\n    version: "%s"\n' "$1"
+  [ -z "${2-}" ] || printf '  %s:\n    dependency: "direct dev"\n    source: hosted\n    version: "1.0.0"\n' "$2"; printf 'sdks:\n  dart: ">=3.3.0 <4.0.0"\n'; }
+yaml() { printf 'name: lab\ndependencies:\n  http: ^1.0.0\ndev_dependencies:\n  flutter_lints: ^3.0.0\n'; [ -z "${1-}" ] || printf '  %s: ^1.0.0\n' "$1"; }
+# depcase <需求>：一張改 lib/a.dart 的單施工到一半時停在這裡，接著由情景改原倉的依賴檔
+depcase() { fresh flutter; yaml >"$REPO/pubspec.yaml"; lock 1.0.0 >"$REPO/pubspec.lock"
+  mkdir "$REPO/tool"; printf "import 'package:marionette_flutter/marionette_flutter.dart';\n" >"$REPO/tool/main_marionette.dart"
+  mk "$1" 1 1 lib/a.dart; ctl "$1" '{"工單-1-測試":{"edits":[["lib/a.dart","","// 甲\n"]],"sleep":3}}'; bg_go "$1"; seen "需求-$1/工單-1-測試 施工 start"; }
+depcase L36A; yaml mockito >"$REPO/pubspec.yaml"; lock 1.0.0 mockito >"$REPO/pubspec.lock"; settle; wait $OWNER; code=$?
+ok "只加一個沒人引用的 dev 依賴：不重驗，併入後過閘就合併" '[ $code = 0 ] && [ "$(calls L36A/1 驗收)$(calls L36A/1 重驗)" = 10 ] && [ -n "$(jq -r "select(.e==\"passed\" and .merged_main) | .at" "$(plan_of L36A)/事件.jsonl")" ] && grep -q mockito "$REPO/pubspec.yaml"'
+depcase L36B; lock 1.1.0 >"$REPO/pubspec.lock"; settle; wait $OWNER; code=$?
+ok "原有套件 http 解析出的版本變了：重驗一次 $(jq -c 'select(.e=="recheck") | .files' "$(plan_of L36B)/事件.jsonl")" '[ $code = 0 ] && [ "$(calls L36B/1 驗收)$(calls L36B/1 重驗)" = 11 ]'
+depcase L36C; yaml marionette_flutter >"$REPO/pubspec.yaml"; lock 1.0.0 marionette_flutter >"$REPO/pubspec.lock"; settle; wait $OWNER; code=$?
+ok "加的 dev 依賴被驗收入口 tool/main_marionette.dart 引用：重驗一次 $(jq -c 'select(.e=="recheck") | .files' "$(plan_of L36C)/事件.jsonl")" '[ $code = 0 ] && [ "$(calls L36C/1 驗收)$(calls L36C/1 重驗)" = 11 ]'
+
+echo "===== L37 驗證單不排檔案的隊：別的需求正在改同一個檔也不等；同一條需求裡後一波的驗證單等前一波的驗證單做完或停下，前面停下不連累後面"
+fresh; mk L37A 1 1 a.txt; EXTRA=$'- 改的文件：\n  - `a.txt`' mk L37B 1 1
+ctl L37A '{"工單-1-測試":{'"$one"',"sleep":4}}'; ctl L37B '{}'
+bg_go L37A; first=$OWNER; seen "需求-L37A/工單-1-測試 施工 start"; go L37B; code=$?; wait $first
+ok "列了 a.txt 的驗證單沒有等別的需求改 a.txt 的施工單" '[ $code = 0 ] && before "$(at L37B/工單-1-測試 驗收 end)" "$(ev L37A 1 merged)" && [ -z "$(jq -r "select(.e==\"waiting\") | .on" "$(plan_of L37B)/事件.jsonl")" ]'
+fresh; mk L37C 1 1; mk L37C 2 2; ctl L37C '{"工單-1-測試":{"review_sleep":2}}'
+go L37C; code=$?
+ok "第 2 波的驗證單等第 1 波的驗證單驗完才開始" '[ $code = 0 ] && before "$(at L37C/工單-1-測試 驗收 end)" "$(at L37C/工單-2-測試 驗收 start)"'
+fresh; mk L37D 1 1; mk L37D 2 2; ctl L37D '{"工單-1-測試":{"review":["阻塞"]}}'
+go L37D; code=$?
+ok "第 1 波的驗證單判阻塞停下，第 2 波的驗證單照樣驗完，沒有被跳過" '[ $code = 1 ] && [ -n "$(ev L37D 1 stopped)" ] && [ -n "$(ev L37D 2 verified)" ]'
+fresh; TIER=高風險 mk L37E 1 1; ctl L37E '{}'
+LINE_DIE_AT=passed go L37E; go L37E; code=$?
+ok "驗證單判過後負責程序被殺：再跑不重驗，接著複核（驗收 $(calls L37E/1 驗收) 次、複核 $(calls L37E/1 複核) 次）" '[ $code = 0 ] && [ "$(calls L37E/1 驗收)$(calls L37E/1 複核)" = 11 ] && [ -n "$(ev L37E 1 verified)" ]'
+
+echo "===== L38 入口：名單裡的倉由 plan-run.sh 的內層導到新線（--check 只預檢），名單外的照走舊線，跨新舊線的拒派；全部完成後寫匯總、需求目錄歸檔"
+WS=$HOME/project/W; rm -rf "$WS"; mkdir -p "$WS/repo" "$WS/_tickets/需求-L38"; echo w1 >"$WS/repo/w.txt"
+(cd "$WS/repo" && git init -q && git add -A && git -c user.name=lab -c user.email=lab@x commit -qm init)
+P=$WS/_tickets/需求-L38; fresh; mk L38T 1 1 a.txt; sed "s|$REPO|$WS/repo|; s|a.txt|w.txt|" "$(plan_of L38T)/工單-1-測試.md" >"$P/工單-1-測試.md"
+printf '%s' '{"工單-1-測試":{"edits":[["w.txt","w1","w1-單1"]]}}' >"$P/ctl.json"
+out=$(python3 -B "$S/plan-dispatch.py" --check "$P" 2>&1); code=$?
+ok "--check 走新線的預檢，沒有啟動模型：$(echo "$out" | head -1)" '[ $code = 0 ] && echo "$out" | grep -q "第 1 波 · repo · 工單-1-測試.md · 施工 1 個檔" && echo "$out" | grep -q 預檢完成 && [ ! -e "$P/事件.jsonl" ]'
+out=$(python3 -B "$S/plan-dispatch.py" --check "$(plan_of L38T)" 2>&1)
+ok "名單外的工作區照走舊線的預檢：$(echo "$out" | head -1 | sed "s|$HOME||")" 'echo "$out" | grep -q "1 張工單" && ! echo "$out" | grep -q "施工 1 個檔"'
+mkdir "$WS/_tickets/需求-L38X"; cp "$P/工單-1-測試.md" "$WS/_tickets/需求-L38X/"; cp "$(plan_of L38T)/工單-1-測試.md" "$WS/_tickets/需求-L38X/工單-2-測試.md"
+out=$(python3 -B "$S/plan-dispatch.py" "$WS/_tickets/需求-L38X" 2>&1); code=$?
+ok "一條需求的倉一個在名單裡、一個不在：拒派（$(echo "$out" | cut -c1-40)）" '[ $code = 1 ] && echo "$out" | grep -q 一部分走新線'
+out=$(python3 -B "$S/plan-dispatch.py" "$P" 2>&1); code=$?; A=$WS/_archive/需求-L38
+for _ in $(seq 1 300); do [ -f "$A/匯總.md" ] && break; sleep 0.1; done
+ok "不帶旗標：新線在背景開跑，做完寫回原倉" '[ $code = 0 ] && echo "$out" | grep -q 新線負責程序已在背景啟動 && [ "$(cat "$WS/repo/w.txt")" = w1-單1 ]'
+ok "全部完成後需求目錄移到 _archive，匯總寫了結果、每張單走到哪和用量" '[ ! -e "$P" ] && grep -q "新線全部完成（完成 1/1）" "$A/匯總.md" && grep -q "工單-1-測試.md · 通過，已合併並寫回原倉" "$A/匯總.md" && grep -q "本需求累計用量" "$A/匯總.md"'
+
+echo "===== L39 接管舊需求：舊線封存過、之後沒被動過的單照算通過、不重做，原倉裡舊線的成果不被蓋掉；同倉還有舊線的派工在跑就拒派；舊線留下的需求鎖由新線清掉"
+fresh; mk L39 1 1 a.txt; mk L39 2 1 b.txt; P=$(plan_of L39)
+# 舊線做完單 1 的樣子：改動在原倉（沒提交），回執、審查、帳本的驗收列、會話檔、封存都在，需求鎖沒清
+printf 'a1-舊線\na2\na3\na4\na5\n' >"$REPO/a.txt"; echo 回執 >"$P/回執-工單-1-測試.md"; printf '过\n- 驗收點 1｜通過｜`git diff`\n' >"$P/審查-工單-1-測試.md"; mkdir "$P/.plan.lock"
+python3 -B - "$S" "$P/工單-1-測試.md" "$REPO/a.txt" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from pathlib import Path
+import dispatch_usage, ticket_seal
+ticket = Path(sys.argv[2])
+folder = Path.home() / '.omp/agent/sessions/x'
+folder.mkdir(parents=True, exist_ok=True)
+(folder / '0_old-session.jsonl').write_text('審查-工單-1-測試.md\n')
+dispatch_usage.record(dict(plan=str(ticket.parent), ticket=ticket.stem, stage='驗收', status=0, session='old-session', **ticket_seal.snapshot(ticket)))
+ticket_seal.seal(ticket, ticket, [sys.argv[3]])
+PY
+ctl L39 '{"工單-2-測試":{"edits":[["b.txt","","b2\n"]]}}'
+python3 -c 'import time; time.sleep(60)' plan-group.py "$REPO" 1 & fake=$!; sleep 0.5
+out=$(python3 -B "$S/line.py" start "$P"); code=$?; kill $fake; wait $fake 2>/dev/null
+ok "同倉還有舊線的派工在跑：拒派（$(echo "$out" | head -1)），沒有起負責程序" '[ $code = 1 ] && echo "$out" | grep -q 新舊線不能同倉並跑 && [ ! -e "$P/事件.jsonl" ]'
+python3 -c 'import time; time.sleep(60)' ticket-run.sh "$P/工單-2-測試.md" & fake=$!; sleep 0.5
+out=$(python3 -B "$S/line.py" start "$P"); code=$?; kill $fake; wait $fake 2>/dev/null
+ok "舊線派工被殺後留下的工人還帶著這條需求在跑：拒派並列出它的程序號，沒有起負責程序" '[ $code = 1 ] && echo "$out" | grep -q 新舊線不能同倉並跑 && echo "$out" | grep -q "^$fake " && [ ! -e "$P/事件.jsonl" ]'
+# 舊線給這條需求登記過的巡查：接管後要收掉
+mkdir -p "$HOME/.omp/run/plan-patrol"; printf '{"id":"auto_old","plan":"%s","chat":"sess_old","pid":0,"start":0}' "$P" >"$HOME/.omp/run/plan-patrol/0123456789abcdef0123456789abcdef"
+python3 -B "$S/line.py" start "$P" >/dev/null; finished L39 全部完成
+ok "舊線給這條需求登記的巡查已收掉" '[ ! -e "$HOME/.omp/run/plan-patrol/0123456789abcdef0123456789abcdef" ] && grep -q "automations remove auto_old" "$ORCA_LOG"'
+ok "舊線封存過的單 1 照算通過、沒有重做（事件：$(events L39 1)），單 2 照常做完，舊線留下的需求鎖已清掉" '[ "$(calls L39/1 施工)$(calls L39/1 驗收)" = 00 ] && [ -n "$(ev L39 1 sealed)" ] && [ -n "$(ev L39 2 merged)" ] && [ ! -e "$(plan_of L39)/.plan.lock" ]'
+ok "舊線留在原倉的成果還在，單 2 的改動寫回，原倉沒有新提交；匯總：$(grep 工單-1 "$(plan_of L39)/匯總.md")" '[ "$(head -1 "$REPO/a.txt")" = a1-舊線 ] && grep -q b2 "$REPO/b.txt" && untouched && grep -q "工單-1-測試.md · 通過（舊線已封存）" "$(plan_of L39)/匯總.md"'
+
+echo "===== L40 Dart MCP 證據：名單裡的工作區（routing.json 的 dart_mcp_required）缺了就擋，名單外只提示；驗收員在會話裡自查時這一場的也算"
+fresh flutter; mk L40 1 1 lib/a.dart; echo 'name: w' >"$WS/repo/pubspec.yaml"; mkdir -p "$WS/_tickets/需求-L40"
+sed "s|$REPO|$WS/repo|" "$(plan_of L40)/工單-1-測試.md" >"$WS/_tickets/需求-L40/工單-1-測試.md"
+# row <需求目錄> <dart 次數> [階段]：帳本補一列上過機的驗收（給「施工」是把這張單的計數歸零）
+row() { python3 -B -c 'import sys, json; sys.path.insert(0, sys.argv[1]); import dispatch_usage
+dispatch_usage.record(dict(plan=sys.argv[2], ticket="工單-1-測試", stage=sys.argv[4], status=0, mobile=3, marionette=0, dart=json.loads(sys.argv[3])))' "$S" "$1" "$2" "${3:-驗收}"; }
+dartcheck() { python3 -B "$S/omp-stage.py" dart-check "$1/工單-1-測試.md"; }
+row "$(plan_of L40)" '{"errors":0,"tree":0,"other":1}'; row "$WS/_tickets/需求-L40" '{"errors":0,"tree":0,"other":1}'
+said=$(dartcheck "$(plan_of L40)"); code=$?
+ok "名單外的工作區上過機沒讀執行期錯誤：只提示「$said」，退出碼 $code" '[ "$said" = 缺：讀執行期錯誤 ] && [ $code = 0 ]'
+said=$(dartcheck "$WS/_tickets/需求-L40"); code=$?
+ok "名單裡的工作區同樣情況：退出碼 $code，擋下" '[ "$said" = 缺：讀執行期錯誤 ] && [ $code = 1 ]'
+mkdir -p "$HOME/.omp/agent/sessions/x"
+printf '%s\n' '{"message":{"role":"assistant","content":[{"type":"toolCall","id":"c0","name":"mcp__dart_get_runtime_errors","arguments":{"appUri":"ws://x"}}]}}' \
+  '{"message":{"role":"toolResult","toolCallId":"c0","content":[{"type":"text","text":"No runtime errors found."}]}}' >"$HOME/.omp/agent/sessions/x/0_live-1.jsonl"
+said=$(TICKET_SESSION=live-1 dartcheck "$WS/_tickets/需求-L40"); code=$?
+ok "驗收員在會話裡補讀一次執行期錯誤後自查：「$said」，退出碼 $code" '[ "$said" = 過 ] && [ $code = 0 ]'
+# 帳本歸零後，只看這一場：safe_mobile 點名的只有 Web 就是在瀏覽器裡驗網頁版，點過 App 就算上過機
+row "$WS/_tickets/需求-L40" '{}' 施工
+touched() { printf '{"message":{"role":"assistant","content":[{"type":"toolCall","id":"m0","name":"safe_mobile","arguments":{"action":"screen","app":"%s"}},{"type":"toolCall","id":"m1","name":"safe_mobile","arguments":{"action":"tap","id":"e1"}}]}}\n' "$1" >"$HOME/.omp/agent/sessions/x/0_live-$1.jsonl"; }
+touched Web; said=$(TICKET_SESSION=live-Web dartcheck "$WS/_tickets/需求-L40"); code=$?
+ok "這一場只在瀏覽器裡驗網頁版（safe_mobile 只點名 Web）：「$said」，退出碼 $code，不要求" '[ "$said" = 過 ] && [ $code = 0 ]'
+touched App; said=$(TICKET_SESSION=live-App dartcheck "$WS/_tickets/需求-L40"); code=$?
+ok "這一場用 safe_mobile 操作過 App、沒用 Dart MCP：「$said」，退出碼 $code，擋下" '[ "$said" = 缺：讀執行期錯誤 ] && [ $code = 1 ]'
+touched ONV; said=$(TICKET_SESSION=live-ONV dartcheck "$WS/_tickets/需求-L40"); code=$?
+ok "safe_mobile 點名的是不認得的名字：當上過機，「$said」，退出碼 $code" '[ "$said" = 缺：讀執行期錯誤 ] && [ $code = 1 ]'
+
+echo "===== L41 判通過但依據裡自己寫了想驗而沒驗成：新線擋下，舊線照舊、靜態驗收不擋；講沒出事、講修前症狀、沒上機只讀碼的放行"
+T=$ROOT/untested.md; printf '# 單\n- 倉：`%s`\n\n## 驗收點\n1. 甲\n2. 乙\n3. 丙\n' "$REPO" >"$T"
+a='設備不支援，未能點 LACP 查詢，代碼見 `flutter analyze lib`'
+# rev <驗收點 2 的依據>：寫一份三點都判通過的審查，跑結構檢查；LINE=1 是新線，STATIC=1 是靜態驗收
+rev() { printf '过\n- 驗收點 1｜通過｜`git diff main...HEAD`\n- 驗收點 2｜通過｜%s\n- 驗收點 3｜通過｜`git diff`\n' "$1" >"$ROOT/審查-untested.md"
+  (cd "$ROOT" && env TICKET_SLOT="${LINE-}" TICKET_STATIC="${STATIC-}" python3 -B "$S/ticket-quality.py" lint "$T"); }
+ok "依據寫「未能點…」：新線擋下（$(LINE=1 rev "$a" | cut -c1-22)…），舊線照舊放行，新線靜態驗收不擋" 'LINE=1 rev "$a" | grep -q "驗收點 \[2\] 判通過，但依據裡寫了沒實測到" && rev "$a" >/dev/null && LINE=1 STATIC=1 rev "$a" >/dev/null'
+fine=0; for said in '修後未能復現 `flutter analyze lib`' 'get_runtime_errors 回空，未觸發 overflow `flutter analyze lib`' '滑到底沒有觸發溢出，也沒有觸發重複請求 `flutter analyze lib`' \
+  '修前未能載入、點擊未能觸發跳轉，修後正常 `flutter analyze lib`' '顏色改動按規矩未上機，代碼值對得上 `grep -n Color lib/a.dart`' '四處只讀碼核對 `grep -n x lib/a.dart`'; do
+  LINE=1 rev "$said" >/dev/null && fine=$((fine + 1)); done
+ok "講沒出事、講修前症狀、沒上機只讀碼的寫法放行 $fine/6" '[ $fine = 6 ]'
+# 沿用清單（rows）只收結構檢查認、證據原件在的通過行；目錄型證據記裡面內容的雜湊
+mkdir -p "$ROOT/證據/untested"; echo 圖 >"$ROOT/證據/untested/s.txt"
+printf '阻塞\n- 驗收點 1｜通過｜截圖在 證據/untested/\n- 驗收點 2｜通過｜%s\n- 驗收點 3｜通過｜看過了沒問題\n' "$a" >"$ROOT/審查-untested.md"
+kept() { (cd "$ROOT" && TICKET_SLOT=1 python3 -B "$S/ticket-quality.py" rows "$T") | jq -rc "$1"; }
+first=$(kept '.passed["1"].files[]')
+ok "沿用清單只收驗收點 $(kept '.passed | keys')：自己寫了沒驗成的、沒引用證據的不收；目錄型證據記了雜湊" '[ "$(kept ".passed | keys")" = "[\"1\"]" ] && [ ${#first} = 64 ]'
+echo 換過 >>"$ROOT/證據/untested/s.txt"
+ok "目錄裡的檔被改過，雜湊跟著變" '[ "$(kept ".passed[\"1\"].files[]")" != "$first" ]'
+
+echo "===== L42 事項被關而需求還有單停著：預檢叫醒 Bot 一次，之後不再叫"
+export ORCA_AGENT_SESSION_ID=sess_stub
+fresh; mk L42 1 1 a.txt; ctl L42 '{"工單-1-測試":{'"$one"',"review":["阻塞"]}}'
+python3 -B "$S/line.py" start "$(plan_of L42)" >/dev/null; key=$(ls "$W"); finished L42 暫停; said "agent send"
+kill -9 "$(owner_of L42)"; gone "$(owner_of L42)"; tweak '{}'
+python3 -B "$S/line.py" check "$key"; code=$?
+ok "事項還開著：預檢回 $code，不動作" '[ $code = 1 ]'
+echo done >"$ROOT/item.status"; python3 -B "$S/line.py" check "$key"; code=$?
+ok "事項被關了：預檢回 $code 叫醒 Bot，說明「$(jq -r .alert "$W/$key" | cut -c1-28)…」" '[ $code = 0 ] && jq -r .alert "$W/$key" | grep -q "事項已關閉，但這條需求還有 1 張單停著沒做完"'
+python3 -B "$S/line.py" check "$key"; code=$?
+ok "叫過一次就不再叫：預檢回 $code" '[ $code = 1 ]'
+# 重開事項、改了工單：預檢續跑；又停下、事項再被關，要再叫一次
+rm -f "$ROOT/item.status"; echo '補充：條件有了' >>"$(plan_of L42)/工單-1-測試.md"; python3 -B "$S/line.py" check "$key" >/dev/null
+for _ in $(seq 1 300); do [ "$(grep -c '"e": "finished"' "$(plan_of L42)/事件.jsonl")" = 2 ] && break; sleep 0.1; done
+kill -9 "$(owner_of L42)"; gone "$(owner_of L42)"; echo done >"$ROOT/item.status"; python3 -B "$S/line.py" check "$key"; code=$?
+ok "續跑後又停下、事項再被關：預檢回 $code，再叫一次" '[ $code = 0 ]'
+rm -f "$ROOT/item.status" "$W/$key"; unset ORCA_AGENT_SESSION_ID
 
 [ $FAIL = 0 ] && echo "全部通過" || echo "有失敗"
 exit $FAIL

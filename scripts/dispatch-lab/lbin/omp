@@ -10,7 +10,8 @@ from pathlib import Path
 
 args = sys.argv[1:]
 if args[:2] == ['config', 'get']:
-    print(json.dumps({'value': {'task': 'stub/sonnet:medium', 'taskHigh': 'stub/sonnet:high', 'slow': 'stub/opus:high', 'plan': 'stub/opus:medium'}}))
+    print(json.dumps({'value': {'task': 'stub/sonnet:medium', 'taskHigh': 'stub/sonnet:high', 'slow': 'stub/opus:high', 'plan': 'stub/opus:medium',
+                                'advisor': 'stub/fable:high'}}))
     sys.exit(0)
 prompt, session = args[-1], args[args.index('--session-id') + 1]
 ticket = Path(re.search(r'工[单單][：\s]+(/\S+?\.md)', prompt)[1])
@@ -18,7 +19,8 @@ control = ticket.parent / 'ctl.json'
 ctl = json.loads(control.read_text()).get(ticket.stem, {})
 last = ticket.read_text().rsplit('\n## ', 1)[-1].split('\n', 1)[0]
 unmerged = subprocess.run(['git', 'diff', '--name-only', '--diff-filter=U'], capture_output=True, text=True).stdout.split()
-kind = (('重驗' if '主線併入了這些檔的改動' in prompt else '驗收') if '你是施工工人' not in prompt else '解衝突' if unmerged
+kind = ('複核' if prompt.startswith('只讀複核') else '抽查' if prompt.startswith('只讀抽查') else '取證' if '你是獨立介面測試員' in prompt
+        else ('重驗' if '主線併入了這些檔的改動' in prompt else '驗收') if '你是施工工人' not in prompt else '解衝突' if unmerged
         else '續做' if '上次施工中断' in prompt else '返工' if '輪打回' in last else '修閘' if '編譯閘' in last else '施工')
 calls, results = [], []
 
@@ -72,10 +74,10 @@ def leave(code):
 
 
 note('start')
-# 提示詞裡有沒有帶上：領好的模擬器、槽位的基準換算、等 VM 地址的命令、靜態驗收、先定入口、操作預算
+# 提示詞裡有沒有帶上：領好的模擬器、槽位的基準換算、等 VM 地址的命令、靜態驗收、先定入口、操作預算、沿用已通過的驗收點
 static = '本單靜態驗收' in prompt
 for mark, text in (('device', '已替这张单领好共用的安卓模拟器'), ('slotrule', 'git diff upstream'), ('apprun', 'omp-stage.py\' app-run'),
-                   ('static', '本單靜態驗收'), ('entry', '上机前先定入口'), ('budget', '操作有预算')):
+                   ('static', '本單靜態驗收'), ('entry', '上机前先定入口'), ('budget', '操作有预算'), ('carry', '這幾點不重驗')):
     if text in prompt:
         note(mark)
 emit(type='agent_start')
@@ -83,6 +85,14 @@ emit(type='message_update', delta='逐字增量，不該被存下來')
 real = re.search(r'倉：`(/[^`]+)`', ticket.read_text())[1]
 if ctl.get('touch_real') == kind and not turn('touch'):
     call('read', {'path': real + '/a.txt'})
+if kind in ('複核', '抽查'):
+    # 加驗不寫檔，結論印出來；second 照次序給每一次的結論
+    verdicts = ctl.get('second', ['同意'])
+    print(verdicts[min(turn('second'), len(verdicts) - 1)] + '\n依據：替身')
+    leave(0)
+if kind == '取證':
+    Path(re.search(r'寫入 (\S+?)。', prompt)[1]).write_text('替身取證\n')
+    leave(0)
 if kind in ('驗收', '重驗'):
     seen = turn('review')
     verdicts = ctl.get('review', ['过'])
@@ -96,7 +106,14 @@ if kind in ('驗收', '重驗'):
     points = re.findall(r'(?m)^\d+\. (.+)$', ticket.read_text().split('## 驗收點', 1)[1].split('\n## ', 1)[0])
     rows = ''.join(f'- 驗收點 {number}｜' + ('不適用｜靜態驗收：改動不影響行為\n' if static and re.search('上機|溢出|運行時', text)
                                           else '通過｜`git diff main...HEAD`\n') for number, text in enumerate(points, 1))
-    body = {'过': rows, '打回': '- a.txt:1 驗收點沒做到\n打回類型：邏輯\n'}.get(verdict, '卡在外部條件\n')
+    # pass_points：沒判過時這幾點仍判通過並各留一份證據原件，其餘未驗
+    proof = ticket.parent / '證據' / ticket.stem
+    partial = ''
+    for number in range(1, len(points) + 1) if ctl.get('pass_points') else ():
+        if number in ctl['pass_points']:
+            (proof / f'p{number}.txt').write_text(f'驗收點 {number} 的證據\n')
+        partial += f'- 驗收點 {number}｜' + (f'通過｜{proof}/p{number}.txt\n' if number in ctl['pass_points'] else '未驗｜卡在外部條件\n')
+    body = {'过': rows, '打回': '- a.txt:1 驗收點沒做到\n打回類型：邏輯\n'}.get(verdict, partial or '卡在外部條件\n')
     Path(re.search(r'(?:把结论写到|審查寫到) (\S+?)[（，]', prompt)[1]).write_text(f'{verdict}\n{body}')
     leave(0)
 if kind == '解衝突':

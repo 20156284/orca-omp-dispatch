@@ -24,10 +24,10 @@ if mode=='verify':
     sdk=root/'.fvm/flutter_sdk/bin/flutter'
     sys.exit(subprocess.run([str(sdk) if sdk.exists() else 'flutter','analyze',*names]).returncode)
 PATH=re.compile(r'(?:~|/Users)/[^\s`\'"，。；、：（）「」《》\]]+|證據/[^\s`\'"，。；、：（）「」《》\]]+|[\w.-]+/\.tmp/[^\s`\'"，。；、：（）「」《》\]]+')
-def missing_evidence(lines):
+def evidence(lines):
+    """这几行引用到、认得出落在哪的路径，逐个回（原文，路径）。"""
     repo=re.search(r'(?m)^- 倉：`(/[^`]+)`',t.read_text())
     repo=Path(repo[1]) if repo else None
-    gone=[]
     for raw in PATH.findall('\n'.join(lines)):
         p=re.sub(r'(:\d+(-\d+)?)+$','',raw.rstrip('.,:;'))
         # 半形括號可能是檔名一部分，也可能是路徑後的註記：多出的右括號先去掉，對不上再去掉括號註記
@@ -37,20 +37,26 @@ def missing_evidence(lines):
         elif p.startswith(('~','/')):path=Path(p).expanduser()
         elif repo and p.startswith(repo.name+'/'):path=repo.parent/p
         else:continue
-        if not path.exists():gone.append(raw)
-    return gone
+        yield raw,path
+def missing_evidence(lines):
+    return [raw for raw,path in evidence(lines) if not path.exists()]
 def cited(lines):
     """依據要可複核：證據路徑、倉內存在的檔案，或反引號裡的命令（首個詞是程式名，如 `flutter analyze lib`）。"""
     text='\n'.join(lines)
     if PATH.search(text) or re.search(r'`[A-Za-z0-9_./~-]+\s[^`\n]*`',text):return True
     repo=re.search(r'(?m)^- 倉：`(/[^`]+)`',t.read_text())
     return bool(repo) and any((Path(repo[1])/p).is_file() for p in re.findall(r'[\w.-]+(?:/[\w.-]+)*\.\w+',text))
-# 逐驗收點結構檢核：只看結構，不看用詞
+# 逐驗收點結構檢核：只看結構；用詞只認 untested() 那幾種
 # 標題「## 驗收…」，或整行只有「驗收點：」這類標籤；「- 驗收分工：…」這種表頭欄位不算；「## 驗收命令」列的是命令，不是驗收點
 POINT_HEAD=re.compile(r'^(?:#{2,4}\s*(?:驗收|验收)(?!命令)[^\n]*|(?:[-*]\s*)?(?:驗收點|验收点|驗收標準|验收标准|驗收|验收)(?:[（(][^）)]*[）)])?)$')
 # 靜態驗收（新線判定改動只有日誌、註釋，或工單標了不上機）時，要上機才能驗的驗收點可以判不適用
 ON_DEVICE=re.compile('上機|上机|真機|真机|模擬器|模拟器|運行時|运行时|執行期|执行期|溢出|overflow',re.I)
 POINT_ITEM=re.compile(r'^\s*(?:[-*•]|\d+[.、)])\s+\S')
+# 判通过的依据里自己承认想验而没验成的说法（BEFORE 是讲修前症状的分句，不算）；只在新线算，旧线照旧
+TRIED=re.compile('未能(?:[點点]|[驗验][證证]|核[實实]|[確确][認认]|[實实][測测]|[測测][試试]|[複复][測测]|上[機机]|截|操作|[觸触][發发]|[進进]入)|[沒没未]有?[單单][獨独]截')
+BEFORE=re.compile('[^，,。；;]*(?:修[復复]?前|原[本先]|[舊旧]版)[^，,。；;]*')
+def untested(said):
+    return bool(os.getenv('TICKET_SLOT') and TRIED.search(BEFORE.sub('',said)))
 POINT_ROW=re.compile(r'^\s*(?:[-*]\s*)?(?:驗收點|验收点)\s*(\d+)\s*[｜|]\s*(通過|通过|未驗|未验|不適用|不适用)\s*(?:[｜|]\s*(.*))?$')
 VERDICTS=('过','過','打回','阻塞','需改工单','需改工單')
 def points(text):
@@ -86,6 +92,8 @@ def structured(ticket_text,review_text):
     if bad:found.append(f'驗收點 {bad} 未驗')
     weak=sorted({i for i,s,e in rows if s in ('通過','通过') and not cited([e])})
     if weak:found.append(f'驗收點 {weak} 判通過但沒引用證據')
+    vague=[] if os.getenv('TICKET_STATIC') else sorted({i for i,s,e in rows if s in ('通過','通过') and untested(e)})
+    if vague:found.append(f'驗收點 {vague} 判通過，但依據裡寫了沒實測到（未能點到、未能觸發、未能驗證之類）：實測過就改寫依據並補證據，沒實測到改判未驗')
     gone=missing_evidence([e for _,_,e in rows])
     if gone:found.append('引用的證據不存在：'+'、'.join(gone[:5]))
     return found
@@ -118,6 +126,27 @@ def problems(result):
     return found
 if mode=='points':
     print(len(points(body)))
+    sys.exit(0)
+if mode=='rows':
+    # 给新线沿用已通过的验收点：工单各验收点的文字，和这份审查里判通过、结构检查认、证据原件都在的逐点行，连同原件的哈希。
+    # 仓和它的工作树里的文件由提交版本管，只记路径不记哈希
+    import ticket_seal
+    review=t.with_name('審查-'+t.name)
+    repo=re.search(r'(?m)^- 倉：`(/[^`]+)`',t.read_text())
+    repo=Path(repo[1]).resolve() if repo else None
+    def versioned(path):
+        part=path.resolve().relative_to(repo.parent).parts[:1] if repo and repo.parent in path.resolve().parents else ()
+        return bool(part) and (part[0]==repo.name or part[0].startswith('.wt-'+repo.name+'-'))
+    items,passed=points(body),{}
+    for line in review.read_text().splitlines() if review.is_file() else []:
+        m=POINT_ROW.match(line)
+        if not m or m[2] not in ('通過','通过') or not 1<=int(m[1])<=len(items):continue
+        said,point=m[3] or '',items[int(m[1])-1]
+        found=[path for _,path in evidence([said])]
+        if cited([said]) and not untested(said) and all(path.exists() for path in found):
+            passed[str(int(m[1]))]=dict(line=line.strip(),point=point,
+                files={str(path):None if versioned(path) else ticket_seal.fingerprint(path) for path in found})
+    print(json.dumps(dict(points=items,passed=passed),ensure_ascii=False))
     sys.exit(0)
 if mode in ('validate','lint'):
     review=t.with_name('審查-'+t.name)

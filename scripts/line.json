@@ -2,7 +2,7 @@
   "slots": 3,
   "keep": ["pubspec.lock", "android/key.properties", "android/*.jks", "android/app/*.jks", ".fvm/flutter_sdk"],
   "exclude": [".tmp/", "tmp/", "/var/"],
-  "shared": ["pubspec.yaml", "config.json", "lib/main.dart"],
+  "shared": ["pubspec.yaml", "pubspec.lock", "config.json", "lib/main.dart"],
   "worker_retries": 1,
   "conflict_retries": 1,
   "look_cap": 8,

@@ -11,7 +11,8 @@
   "sealed_review": ["W"],
   "review_tree_excludes": ["/build/", "/.dart_tool/", "/android/.gradle/", "/android/build/", "/android/app/build/", "/ios/Pods/", "/ios/.symlinks/", "/node_modules/", "/.idea/", "/var/", "/.tmp/", "/android/.kotlin/", "/flutter_*.log", "/.flutter-plugins", "/.flutter-plugins-dependencies", "/ios/Flutter/Generated.xcconfig", "/ios/Flutter/flutter_export_environment.sh", "/android/local.properties", "ephemeral/"],
   "queue_from_round": true,
-  "dart_mcp_required": false,
+  "dart_mcp_required": ["W"],
+  "line": ["W", "Z", "cp", "F", "onv"],
   "tiers": {
     "簡單": {
       "施工": "task",

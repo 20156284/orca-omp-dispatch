@@ -1,4 +1,5 @@
 """Local dispatch telemetry. Never persist prompts, identifiers of accounts or credentials."""
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 import fcntl, json, os, re, subprocess, time
 from pathlib import Path
@@ -157,3 +158,34 @@ def last_activity(plan,names):
                 if row.get('plan')==plan and row.get('ticket') in names and row.get('event') not in ('封存','開工前'):
                     found=max(found or 0,row.get('at',0))
     return found
+
+
+def usage_summary(plan):
+    """需求目录 用量.md 的累计，汇总用：各模型场数、Token 合计、各阶段次数和返工；没有用量档回空。"""
+    usage=Path(plan)/'用量.md'
+    if not usage.exists():
+        return []
+    counts,totals,missing,stages=Counter(),[0]*4,0,defaultdict(Counter)
+    for line in usage.read_text().splitlines():
+        model=re.search(r'實際 ([^，]+)',line)
+        if model:
+            counts[model[1]]+=1
+        tokens=re.search(r'快取讀/輸出 (\d+)/(\d+)/(\d+)/(\d+)',line)
+        part=re.search(r' (施工|取證|驗收|診斷|顧問|抽查|複核) 指定 @',line)
+        if part:
+            row=stages[part[1]]
+            row['runs']+=1
+            row['retry']+=int('，返工 1，' in line)
+            if tokens:
+                row.update(dict(zip(('input','write','read','output'),map(int,tokens.groups()))))
+            else:
+                row['missing']+=1
+        if tokens:
+            totals=[v+int(n) for v,n in zip(totals,tokens.groups())]
+        elif line.strip():
+            missing+=1
+    return ['','## 本需求累計用量（含續跑）','',*(f'- {model} × {number}' for model,number in counts.items()),
+            '- 已記錄輸入 / 快取寫 / 快取讀 / 輸出　'+' / '.join(map(str,totals)),
+            *(f"- {phase} {r['runs']} 次 · 已標記返工 {r['retry']} 次 · 輸入/快取寫/讀/輸出 {r['input']}/{r['write']}/{r['read']}/{r['output']} · 缺明細 {r['missing']}"
+              for phase,r in stages.items()),
+            *([f'- 另有 {missing} 筆缺少 Token 明細'] if missing else [])]

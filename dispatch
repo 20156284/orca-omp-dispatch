@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import re
-import plistlib
 from pathlib import Path
 import subprocess
 import sys
@@ -20,8 +19,8 @@ AGENT = OMP / 'agent'
 BOTS = HOME / '.orca/bots'
 SKILL = 'skill-sets/director/yitiaolong/SKILL.md'
 STATE = OMP / 'orca-dispatch.json'
-FILES = ('dispatch_usage.py item-watch.py omp-stage.py orca-report.sh plan-dispatch.py '
-         'plan-group.py plan-run.sh plan-watch.py routing.json ticket-output.yml '
+FILES = ('dispatch_usage.py item-watch.py line.json line.py omp-stage.py orca-report.sh plan-dispatch.py '
+         'plan-group.py plan-run.sh plan-watch.py routing.json shadow.py ticket-output.yml '
          'ticket-quality.py ticket-run.sh ticket_seal.py mobile-check/.claude-plugin/plugin.json mobile-check/.mcp.json').split()
 
 
@@ -58,7 +57,7 @@ def bundle():
     return src
 
 
-def merge(local, base, new):
+def merge(key, local, base, new):
     if local == base or local == new:
         return new
     if base == new:
@@ -68,7 +67,10 @@ def merge(local, base, new):
         files = [Path(tmp) / k for k in ('local', 'base', 'new')]
         for path, text in zip(files, (local, base, new)):
             path.write_text(text)
-        return subprocess.check_output(['git', 'merge-file', '-p', *files], text=True)
+        done = subprocess.run(['git', 'merge-file', '-p', *files], capture_output=True, text=True)
+    require(done.returncode == 0, f'Private changes of {key} conflict with the new source. '
+            f'Resolve them, or rerun with --drop-private {key} to take the source version.')
+    return done.stdout
 
 
 def link(bot):
@@ -106,7 +108,7 @@ def check(state):
 def active():
     # Detached workers use snapshots, but still need reporting and patrol helpers.
     rows = subprocess.check_output(['ps','-axo','command='], text=True).splitlines()
-    return [r for r in rows if 'plan-dispatch.py --run-locked ' in r and
+    return [r for r in rows if ('plan-dispatch.py --run-locked ' in r or '/line.py run ' in r) and
             (str(HOME) + '/') in r]
 
 
@@ -125,33 +127,20 @@ def schedules():
         m = re.fullmatch(pattern, cmd)
         if m:
             found[item['id']] = (item, m[1], m[2])
-        elif item['enabled'] and any('/scripts/'+s+' check ' in cmd for s in ('plan-watch.py','item-watch.py')):
+        elif item['enabled'] and any('/scripts/'+s+' check ' in cmd for s in ('plan-watch.py','item-watch.py','line.py"')):
             raise SystemExit('Check custom Orca automation before uninstall: '+item['name'])
     return found
 
 
 def check_uninstall(state):
     require(not active(), 'Active dispatch jobs. Let them finish before uninstall.')
-    stopped = []
-    for job in (OMP/'run/plan-jobs').glob('omp.plan.*.plist'):
-        label = job.stem
-        require(re.fullmatch(r'omp\.plan\.[0-9a-f]{12}', label), 'Unknown job '+label)
-        job_info = plistlib.loads(job.read_bytes())
-        args = job_info.get('ProgramArguments', [])
-        require(not job.is_symlink() and job_info.get('Label')==label and '--run-locked' in args
-                and any(x.endswith('/.腳本/plan-dispatch.py') for x in args), 'Foreign job: '+label)
-        result = subprocess.run(['launchctl','print',f'gui/{os.getuid()}/{label}'],
-                                text=True, capture_output=True)
-        require(result.returncode == 0 and 'state = not running' in result.stdout
-                or result.returncode != 0 and 'Could not find service' in result.stderr,
-                'Active or unknown job: '+label)
-        stopped.append((job, result.returncode == 0))
+    require(not any((OMP/'run/line-watch').glob('*')), 'New-line plans still have prechecks. Finish or archive them before uninstall.')
     if not (state['bots'] or (OMP/'run/plan-patrol').exists() or (OMP/'run/item-patrol').exists()):
-        return {}, stopped
+        return {}
     records = schedules()
     for item, _, _ in records.values():
         require(item['enabled'] is False, 'Active Orca schedule: '+item['name']+' — finish or disable it first.')
-    return records, stopped
+    return records
 
 
 def clean_schedules(records, backup):
@@ -240,18 +229,19 @@ def prepare(src, old, options):
     bots = set(old.get('bots', [])) | set(options.bot)
     if options.adopt:
         bots.update(p.parent.parent.name for p in BOTS.glob('*/skills/yitiaolong') if mine(p))
+    require(set(options.drop_private) <= set(old.get('base', {})), 'Unknown runtime file in --drop-private')
     for k, v in src.items():
         p = AGENT / k
         if k in old.get('base', {}):
             key = 'scripts/dispatch-inner.sh' if k == ENTRY else k
-            files[k] = merge(old['files'][key], old['base'][k], v)
+            files[k] = v if k in options.drop_private else merge(k, old['files'][key], old['base'][k], v)
         elif os.path.lexists(p):
             require(options.adopt and p.is_file() and not p.is_symlink(), 'Unmanaged file: ' + str(p))
             local = p.read_text()
             if local != v:
                 require(options.baseline, 'Local changes need --baseline OLD_CHECKOUT: ' + k)
                 base = options.baseline / ('docs/SKILL.md' if k == SKILL else k)
-                local = merge(local, base.read_text(), v)
+                local = merge(k, local, base.read_text(), v)
             files[k] = local
         else:
             files[k] = v
@@ -269,6 +259,8 @@ def main():
     parser.add_argument('--bot', action='append', default=[], help='existing Orca Bot directory name')
     parser.add_argument('--adopt', action='store_true', help='import a trusted manual installation as private changes')
     parser.add_argument('--baseline', type=Path, help='trusted previous source tree for three-way migration')
+    parser.add_argument('--drop-private', action='append', default=[], metavar='FILE',
+                        help='update: discard the private changes of this runtime file and take the source version')
     parser.add_argument('--restore', type=Path, help='restore previous.json from uninstall with install')
     parser.add_argument('--remove-disabled', action='store_true', help='archive and remove disabled dispatch schedules on uninstall')
     parser.add_argument('--dry-run', action='store_true')
@@ -278,6 +270,7 @@ def main():
     require(not args.baseline or args.adopt, '--baseline requires --adopt')
     require(not args.adopt or op == 'install', 'Use --adopt only for the first install')
     require(not args.bot or op in ('install','update'), 'Use --bot with install/update')
+    require(not args.drop_private or op == 'update', 'Use --drop-private with update')
     os.umask(0o077)
     OMP.mkdir(exist_ok=True)
     lock = os.open(OMP, os.O_RDONLY)
@@ -302,7 +295,7 @@ def main():
         require(op=='install' and not args.adopt, 'Use install --restore FILE')
         new = json.loads(args.restore.read_text())
     elif op == 'uninstall':
-        records, stopped = check_uninstall(old)
+        records = check_uninstall(old)
         print(len(records), "disabled schedules", "archive and remove" if args.remove_disabled else "retained")
         new = {}
     elif op == 'rollback':
@@ -332,12 +325,7 @@ def main():
         print('Backup:', backup)
     if op == 'uninstall' and args.remove_disabled:
         clean_schedules(records, backup/'schedules')
-        require(not check_uninstall(old)[0], 'New schedules detected')
-    if op == 'uninstall':
-        for job, loaded in stopped:
-            if loaded:
-                subprocess.run(['launchctl','bootout',f'gui/{os.getuid()}/{job.stem}'],check=True)
-            job.unlink(missing_ok=True)
+        require(not check_uninstall(old), 'New schedules detected')
     before = old
     if args.adopt:
         before = dict(files={k:p.read_text() for k,p in paths if p.exists()},
