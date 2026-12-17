@@ -12,6 +12,37 @@ import uuid
 import time
 import dispatch_usage as metrics
 import ticket_seal
+import ticket_spec
+
+
+def visual_read(ticket, source, message):
+    """只認本單原圖與成功的 read 回傳。工具可能縮圖，留原件摘要而非回傳內容。"""
+    when = message.get('timestamp')
+    if (not isinstance(source, str) or message.get('toolName') != 'read' or message.get('isError') is not False
+            or not isinstance(when, int) or not 0 < when <= time.time_ns() // 1000000
+            or not any(isinstance(c, dict) and c.get('type') == 'image' and c.get('data')
+                       and c.get('mimeType') in ('image/png', 'image/jpeg', 'image/webp')
+                       for c in message.get('content') or [])):
+        return None
+    path = Path(os.path.abspath(source))
+    folder = ticket.parent.resolve() / '證據' / ticket.stem
+    if not path.is_relative_to(folder) or path.suffix.lower() not in ('.png', '.jpg', '.jpeg', '.webp'):
+        return None
+    try:
+        details = message.get('details') or {}
+        if not path.is_file() or path.resolve(strict=True) != path or Path(source).resolve(strict=True) != path:
+            return None
+        stat = path.stat()
+        if (not stat.st_size or stat.st_mtime_ns > when * 1000000 or not isinstance(details, dict)
+                or details.get('fileSize', stat.st_size) != stat.st_size
+                or details.get('mediaPath', str(path)) != str(path)):
+            return None
+        digest = ticket_seal.digest(path)
+        after = path.stat()
+        if digest and os.path.samestat(stat, after) and after.st_ctime_ns == stat.st_ctime_ns:
+            return str(path), digest
+    except (OSError, ValueError, RuntimeError):
+        return None
 
 
 def run():
@@ -66,11 +97,14 @@ def run():
     events = os.environ.get('LINE_EVENTS')
     command.extend(['--no-skills', *(['--mode', 'json'] if events else []), *args])
     # 排隊秒數：距這張單（合驗取成員單）上一個時間點，首次派工、上一步結束都算；續跑的暫停不算，從本輪排隊行起算
-    names = {ticket.name, *(m.name for m in members)}
-    previous = metrics.last_activity(str(ticket.parent.resolve()), {ticket.stem, *(m.stem for m in members)})
-    if previous and switch('queue_from_round', True):
-        previous = max(previous, round_start(ticket.parent / 'plan.run.log', names))
-    queued = round(time.time() - previous) if previous else None
+    if 'LINE_QUEUE_SECONDS' in os.environ:
+        queued = int(os.environ['LINE_QUEUE_SECONDS'])
+    else:
+        names = {ticket.name, *(m.name for m in members)}
+        previous = metrics.last_activity(str(ticket.parent.resolve()), {ticket.stem, *(m.stem for m in members)})
+        if previous and switch('queue_from_round', True):
+            previous = max(previous, round_start(ticket.parent / 'plan.run.log', names))
+        queued = round(time.time() - previous) if previous else None
     start=time.monotonic()
     # 工人拿不到真仓路径：验收员的环境里不留 TICKET_REAL_REPO；带上会话号，收尾时认得出它起的程序
     child = subprocess.Popen(command, env=dict({k: v for k, v in os.environ.items() if k != 'TICKET_REAL_REPO'}, TICKET_SESSION=session),
@@ -100,7 +134,12 @@ def run():
         r'(?<![\w.-])' + form + r'(?![\w.-])'
         for form in (re.escape(segment), r'(?:\.\./)+' + re.escape(Path(real).name), re.escape('/'.join(Path(real).parts[-2:]))))
     touched = dict(real=0, config=0)
-    dart, mobile, web_only = dart_count(record)
+    dart, mobile, web_only = dart_count(record, safari=ticket_seal.device_target(ticket.read_text()) == 'safari')
+    mobile_ok = dart.pop('mobile_ok')
+    collect_reads = stage == '驗收' and os.getenv('TICKET_SLOT') and status == 0
+    pending_reads, visual_reads = {}, {}
+    expected = ticket_seal.exit_commands(ticket.read_text()) if collect_reads else set()
+    pending_checks, command_exits = {}, {}
     if record:
         with record.open() as stream:
             for line in stream:
@@ -111,6 +150,19 @@ def run():
                 if event.get('type') == 'thinking_level_change':
                     levels.add(event.get('thinkingLevel') or '?')
                 message = event.get('message') or {}
+                if collect_reads and message.get('role') == 'toolResult':
+                    tool_id = message.get('toolCallId')
+                    key = pending_checks.pop(tool_id, None)
+                    if key and message.get('toolName') == 'bash':
+                        details = message.get('details') or {}
+                        trace = details.get('trace') or {}
+                        code = details.get('exitCode', trace.get('status') if isinstance(trace, dict) else None)
+                        if (message.get('isError') is False and type(code) is int and not details.get('async')
+                                and not (isinstance(trace, dict) and trace.get('status', code) != code)):
+                            command_exits[key] = code
+                    source = pending_reads.pop(tool_id, None)
+                    if source and (pair := visual_read(ticket, source, message)):
+                        visual_reads[pair[0]] = pair[1]
                 if message.get('role') != 'assistant':
                     continue
                 if message.get('model'):
@@ -120,9 +172,18 @@ def run():
                 for call in message.get('content') or []:
                     if not isinstance(call, dict) or call.get('type') != 'toolCall':
                         continue
-                    if real and (use := real_use(call, real_pattern)):
+                    if real and (use := real_use(call, real_pattern, Path(real), Path.cwd())):
                         touched[use] += 1
                     source = (call.get('arguments') or {}).get('path', '')
+                    if expected and call.get('name') == 'bash' and call.get('id'):
+                        check_args = call.get('arguments') or {}
+                        cmd = check_args.get('command')
+                        if isinstance(cmd, str) and cmd.strip() in expected and not check_args.get('cwd') and not check_args.get('async'):
+                            key = ticket_seal.command_key(cmd)
+                            pending_checks[call['id']] = key
+                            command_exits.pop(key, None)
+                    if collect_reads and not os.getenv('SAFE_MOBILE_CONFIG') and call.get('name') == 'read' and call.get('id'):
+                        pending_reads[call['id']] = source
                     if isinstance(source, str) and source.startswith('skill://'):
                         skills.add(source.split('/')[2])
     marionette = dart.pop('marionette')
@@ -135,9 +196,12 @@ def run():
     try:
         metrics.record(dict(plan=str(ticket.parent.resolve()),repo=str(Path.cwd()),ticket=ticket.stem,
             stage=stage,role=role,retry=retry,model=observed,level=thinking,status=status,
+            review_id=os.environ.get('TICKET_REVIEW_ID') or None,
             tokens=totals if usage else None,calls=len(usage),initial=initial,
-            seconds=elapsed,queued=queued,session=session,skills=sorted(skills),mobile=mobile,marionette=marionette,dart=dart,
+            seconds=elapsed,queued=queued,session=session,skills=sorted(skills),mobile=mobile,mobile_ok=mobile_ok,marionette=marionette,dart=dart,
             **({'web_only': True} if web_only else {}),
+            **({'visual_reads': visual_reads} if visual_reads else {}),
+            **({'command_exits': command_exits} if command_exits else {}),
             real=touched['real'] if real else None,real_config=touched['config'] if real else None,
             tier=route and route['tier'],policy=route and route['policy'],arm=route and route['arm'],
             route_sha=ticket_seal.digest(route_path),
@@ -166,7 +230,7 @@ def keep_events(stream, path, stage, session):
     """--mode json 的事件只留工具起止和整段消息，追加到需求目录的事件档；最后一段回答照旧印到标准输出。"""
     path.parent.mkdir(exist_ok=True)
     said = ''
-    with path.open('a') as kept:
+    with path.open('a', buffering=1) as kept:
         for line in stream:
             try:
                 event = json.loads(line)
@@ -212,7 +276,7 @@ def dart_kind(tool, word):
     if tool == 'widget_inspector':
         return 'tree' if word == 'get_widget_tree' else 'other'
     if tool == 'vm_service':
-        return None if word in ('connect', 'disconnect', 'listRegisteredServices') else 'other'
+        return 'other' if word in ('callMethod', 'callServiceMethod', 'callServiceExtension', 'invoke') else None
     return 'other' if tool in DART_OTHER else None
 
 
@@ -220,39 +284,70 @@ def dart_kind(tool, word):
 MARIONETTE = 'mcp__mobile_check_marionette_'
 MARIONETTE_IDLE = {'connect', 'disconnect', 'native_connect', 'native_disconnect', 'list_custom_extensions', 'get_logs',
                    'set_device_config'}
+# 只剝離 will-hooks 在命令最前面注入的固定行。其餘 export、管線、串接仍拒絕。
+HOOK_PREFIX = re.compile(
+    r"\Aexport WILL_GIT_GRANT=(?:none|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\n"
+    r"""(?:export TMPDIR='/[^'\r\n]+/project/[^'\r\n]+/var'; mkdir -p "\$TMPDIR"\n)?""")
 
 
 def dart_kinds(call):
-    """一次工具呼叫裡有效類別的清單：直接呼叫 mcp__dart_*、Marionette 的工具，或在 bash 裡當命令用；查說明、僅連線不算。"""
+    """只認工具事件或單一直接執行的指令，複合命令的成功不能證明各步成功。"""
     name, args = call.get('name', ''), call.get('arguments') or {}
+    word = args.get('command')
+    if name == 'bash' and isinstance(word, str):
+        # 單純把樹輸出到檔案保留呼叫本身的退出碼。管線或後接 wc 則無法確認。
+        command = HOOK_PREFIX.sub('', word, count=1).strip()
+        command = re.sub(r'[ \t]+>[ \t]*[\w./-]+$', '', command)
+        if not command.startswith('mcp__') or re.search(r'[\r\n;|&<>`$()]|(?:^|\s)(?:--help|-h)\b', command):
+            return []
+        try:
+            name, *params = shlex.split(command, comments=True)
+        except ValueError:
+            return []
+        if any(x in ('--help', '-h') for x in params):
+            return []
+        if name == 'mcp__dart_widget_inspector' and params[:1] == ['-j']:
+            if len(params) != 2:
+                return []
+            try:
+                payload = json.loads(params[1])
+            except (ValueError, RecursionError):
+                return []
+            if not isinstance(payload, dict) or not isinstance(payload.get('command'), str):
+                return []
+            word = payload['command']
+        else:
+            word = next((x for x in params if DART_WORDS.fullmatch(x)), None)
     if name.startswith(MARIONETTE):
         return [] if name[len(MARIONETTE):] in MARIONETTE_IDLE else ['marionette']
-    if name.startswith('mcp__dart_'):
-        found = [(name[10:], args.get('command'))]
-    elif name == 'bash' and isinstance(args.get('command'), str):
-        used = [pair for pair in re.findall(r'\bmcp__(dart|mobile_check_marionette)_(\w+)([^\n;|&]*)', args['command'])
-                if not re.search(r'--help|\s-h\b', pair[2])]
-        found = [(tool, word[0] if (word := DART_WORDS.search(rest)) else None) for server, tool, rest in used if server == 'dart']
-        return ([kind for kind in (dart_kind(*pair) for pair in found) if kind]
-                + ['marionette' for server, tool, _ in used if server != 'dart' and tool not in MARIONETTE_IDLE])
-    else:
-        return []
-    return [kind for kind in (dart_kind(*pair) for pair in found) if kind]
+    kind = dart_kind(name[10:], word) if name.startswith('mcp__dart_') else None
+    return [kind] if kind else []
 
 
 def dart_ok(result):
     """工具結果不是報錯：沒標 isError，也不是連不上、沒有連線之類的失敗字樣。"""
+    details = result.get('details')
+    if any(isinstance(item, dict) and item.get('exitCode') not in (None, 0, '0') for item in (result, details)):
+        return False
     content = result.get('content')
     text = ''.join(part.get('text', '') for part in content if isinstance(part, dict)) if isinstance(content, list) else str(content or '')
-    return not result.get('isError') and not re.search(
-        r'(?im)^(?:error\b|failed to\b|no (?:uri provided|connected|active|running|dtd)|.{0,120}(?:websocketexception|not connected|failed to connect))', text)
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if isinstance(data, dict) and (data.get('ok') is False or data.get('success') is False or data.get('error') or data.get('isError')):
+        return False
+    return bool(content) and not result.get('isError') and not re.search(
+        r'(?im)^[ \t]*(?:error\b|failed to\b|no (?:uri provided|connected|active|running|dtd)|'
+        r'(?:\[exit code |\(no output, exit code )-?[1-9]\d*\b|.{0,120}(?:websocketexception|not connected|failed to connect))', text)
 
 
-def dart_count(record):
+def dart_count(record, *, safari=False):
     """会话档里的上机操作数：成功的 Dart MCP、Marionette 有效呼叫按类别计，另回 safe_mobile 的呼叫数，
     和这一场是不是只在浏览器里验网页版（safe_mobile 点名的只有 ticket-run.sh 给浏览器、桌面起的 Web、Home：没有 VM 可连；
     别的名字都当上过机）。没有会话档全是 0。"""
-    dart, waiting, mobile, named = dict(errors=0, tree=0, other=0, marionette=0), {}, 0, set()
+    dart, waiting, mobile, named = dict(errors=0, tree=0, other=0, marionette=0, mobile_ok=0), {}, 0, set()
+    apps = {}
     if record is None:
         return dart, mobile, False
     with record.open() as stream:
@@ -262,18 +357,30 @@ def dart_count(record):
             except ValueError:
                 continue
             if message.get('role') == 'toolResult':
-                if dart_ok(message):
-                    for kind in waiting.get(message.get('toolCallId'), ()):
+                kinds = waiting.pop(message.get('toolCallId'), ())
+                if kinds and dart_ok(message):
+                    for kind in kinds:
                         dart[kind] += 1
+                        if kind == 'mobile_ok':
+                            named.add(apps.pop(message['toolCallId'], None))
             elif message.get('role') == 'assistant':
                 for call in message.get('content') or []:
                     if isinstance(call, dict) and call.get('type') == 'toolCall':
                         if call.get('name') == 'safe_mobile':
                             mobile += 1
-                            named.add((call.get('arguments') or {}).get('app'))
-                        if kinds := dart_kinds(call):
+                            opts = call.get('arguments') or {}
+                            if opts.get('action') not in (None, 'list', 'help', 'wait') and opts.get('app') != 'Home' and call.get('id'):
+                                waiting[call['id']] = ('mobile_ok',)
+                                apps[call['id']] = opts.get('app')
+                        if call.get('id') and (kinds := dart_kinds(call)):
                             waiting[call.get('id')] = kinds
-    return dart, mobile, bool(named - {None}) and named <= {'Web', 'Home', None}
+    # Safari 會話只配了 Web，未填 app 的成功操作也屬瀏覽器。明確點名其他 App 時不採認。
+    return dart, mobile, (bool(named - {None}) or (safari and named == {None})) and named <= {'Web', 'Home', None}
+
+
+def required_device(text):
+    repo = ticket_spec.repo_path(text)
+    return ticket_seal.device_policy(text, repo)[1] == 'must'
 
 
 def dart_missing(ticket):
@@ -281,11 +388,21 @@ def dart_missing(ticket):
     只在浏览器里验网页版的那几场没有 VM 可连，不算上过机。"""
     ticket = Path(ticket).resolve()
     text = ticket.read_text()
-    repo = re.search(r'倉：`(/[^`]+)`', text)
-    if not repo or not (Path(repo[1]) / 'pubspec.yaml').is_file() or re.search(r'(?m)^- (?:裝置|装置)：iPhone Safari', text):
+    repo = ticket_spec.repo_path(text)
+    if not repo or not (repo / 'pubspec.yaml').is_file():
         return []
-    # mobile：上過機的操作數，safe_mobile 和 Marionette 的有效操作都算
-    total = dict(errors=0, tree=0, other=0, mobile=0)
+    target = ticket_seal.device_target(text)
+    safari = target == 'safari'
+    must = ticket_seal.device_policy(text, repo)[1] == 'must'
+    # 同一輪獨立取證與補驗可合計，另開的重驗或被判作廢的會話不能抵扣。
+    current = os.getenv('TICKET_REVIEW_ID')
+    total = dict(errors=0, tree=0, other=0, mobile=0, web=0)
+    def add(dart, mobile, web_only, marionette):
+        total['web' if web_only else 'mobile'] += mobile
+        total['mobile'] += marionette
+        for kind in ('errors', 'tree', 'other'):
+            total[kind] += dart.get(kind, 0)
+    previous = None
     if metrics.ledger.is_file():
         for line in metrics.ledger.read_text().splitlines():
             try:
@@ -294,19 +411,22 @@ def dart_missing(ticket):
                 continue
             if row.get('plan') != str(ticket.parent) or row.get('ticket') != ticket.stem:
                 continue
-            if row.get('stage') == '施工':
+            if current and row.get('review_id') != current:
+                continue
+            if row.get('stage') == '施工' or (row.get('stage') in ('取證', '驗收') and row.get('review_id') != previous):
                 total = dict.fromkeys(total, 0)
-            elif row.get('stage') in ('取證', '驗收'):
-                total['mobile'] += (0 if row.get('web_only') else row.get('mobile') or 0) + (row.get('marionette') or 0)
-                for kind, count in (row.get('dart') or {}).items():
-                    total[kind] += count
+                previous = row.get('review_id')
+            if row.get('stage') in ('取證', '驗收') and row.get('status') == 0:
+                mobile = row.get('mobile_ok') if must or 'mobile_ok' in row else row.get('mobile')
+                add(row.get('dart') or {}, mobile or 0, row.get('web_only'), row.get('marionette') or 0)
     # 验收员交卷前在会话里自查时，这一场到现在为止的也算（账本要等会话结束才有它的一行）
     session = os.environ.get('TICKET_SESSION')
-    live, mobile, web_only = dart_count(next((Path.home() / '.omp/agent/sessions').glob(f'*/*_{session}.jsonl'), None) if session else None)
-    total['mobile'] += (0 if web_only else mobile) + live.pop('marionette')
-    for kind, count in live.items():
-        total[kind] += count
-    if not total['mobile']:
+    live, _, web_only = dart_count(next((Path.home() / '.omp/agent/sessions').glob(f'*/*_{session}.jsonl'), None) if session else None, safari=safari)
+    add(live, live['mobile_ok'], web_only, live['marionette'])
+    app = total['mobile'] + total['errors'] + total['tree'] + total['other']
+    if not app or safari:
+        if must and (not total['web'] or not safari and (target == 'native' or ticket_seal.android_run_required(text))):
+            return ['本輪有效上機操作']
         return []
     missing = ['讀執行期錯誤'] * (not total['errors'])
     if re.search(r'介面|界面|頁面|页面|間距|间距|佈局|布局|樣式|样式|溢出|overflow|Widget', text) and not total['tree']:
@@ -328,23 +448,65 @@ def call_targets(call):
 REAL_CONFIG = re.compile(r'/(?:pubspec(?:_overrides)?\.(?:yaml|lock)|\.fvmrc|config\.json|analysis_options\.yaml|l10n\.yaml'
                          r'|android/[\w./-]*\.(?:properties|gradle|kts|xml)|ios/[\w./-]*\.(?:plist|xcconfig))(?![\w.-])')
 READERS = re.compile(r'^\s*(?:cat|head|tail|grep|rg|sed\s+-n|jq|wc|ls|stat|diff|cmp|awk|cut|file)\b')
+# 只读不改的工具
+LOOKERS = ('read', 'grep', 'glob')
+# 倉是工作區根目錄時需求目錄在倉裡面：讀工單、寫回執和證據不算碰原倉
+DISPATCH = ('/_tickets/', '/_archive/')
+# 仓根之后接着的相对路径：到空白、引号、通配符、shell 符号为止
+TAIL = re.compile(r'''(?:/[^\s"'`;|&<>()$*?\[\]{}\\,:#]*)*''')
+# cat、tee 把 heredoc 正文写进文件或印出来（这一行没有再接管道）：正文是写入的内容，和 write 工具一样不看
+WRITTEN = re.compile(r'''(?ms)^([^\n]*\b(?:cat|tee)\b[^\n|]*<<-?\s*["']?(\w+)["']?[^\n|]*)\n.*?^\2[ \t]*$''')
+# 路径到这里只是搜索式或替换式里的字，不是在读写它：grep、rg 的第一个参数（rg --files 没有搜索式），或 s#…#…# 的写法
+WORDING = re.compile(r'''^\s*(?:grep|rg)\b(?!.*\s--files\b)(?:\s+-\S+)*\s+(?:"[^"]*|'[^']*|[^\s"'-][^\s"']*)?$|(?:^|[\s"'])s[#,@!:~%+][^\s"']*$''')
 
 
-def real_use(call, pattern):
-    """這次工具呼叫怎麼碰了原倉：沒碰回 None；只讀了設定檔回 'config'；寫了原倉、或讀原倉的代碼、在原倉跑命令（拿它當依據）回 'real'。"""
+def beneath(text, end):
+    """仓根之后接着的相对路径，拆成一段一段；被通配符、变量截断的最后半段不算。"""
+    tail = TAIL.match(text, end)
+    parts = [part for part in tail[0].split('/') if part]
+    cut = text[tail.end():tail.end() + 1] in ('*', '?', '[', '{', '$', '\\') and not tail[0].endswith('/')
+    return parts[:-1] if cut else parts
+
+
+def outside(real, tree, parts, reading):
+    """原仓目录底下、却不归这棵工作树管的路径：嵌在里面的另一个 git 仓，怎么用都不算碰原仓；
+    影子仓不收、工作树里没有的（被忽略的 .tmp 证据、编译产出），只有读才不算。"""
+    if not parts or '..' in parts:
+        return False
+    if any((real.joinpath(*parts[:depth]) / '.git').exists() for depth in range(1, len(parts) + 1)):
+        return True
+    if not reading:
+        return False
+    path = '/'.join(parts)
+    # 槽位沒有原倉的忽略目錄時，Git 無從判定它是目錄，需保留目錄語義才會命中 .tmp/ 等規則。
+    source = real / path
+    if not (tree / path).exists() and source.is_dir() and not source.is_symlink():
+        path += '/'
+    return subprocess.run(['git', 'check-ignore', '-q', '--', path], cwd=tree, capture_output=True).returncode == 0
+
+
+def real_use(call, pattern, real, tree):
+    """這次工具呼叫怎麼碰了原倉：沒碰回 None；只讀了設定檔回 'config'；寫了原倉、或讀原倉的代碼、在原倉跑命令（拿它當依據）回 'real'。
+    工作树 tree 没带的东西（见 outside）和只出现在搜索式里的路径不算碰。"""
     found = call_targets(call)
-    text = found if isinstance(found, str) else json.dumps(found, ensure_ascii=False)
-    hits = list(re.finditer(pattern, text or ''))
-    if not hits:
-        return None
-    if call.get('name') != 'bash':
-        return 'config' if call.get('name') in ('read', 'grep') and all(REAL_CONFIG.match(text, hit.end()) for hit in hits) else 'real'
-    for hit in hits:
-        # 這一段命令：前一個 ; | & 或換行到路徑為止
-        segment = re.split(r'[;|&\n]', text[:hit.start()])[-1]
-        if not REAL_CONFIG.match(text, hit.end()) or '>' in segment or not READERS.match(segment):
+    text = (found if isinstance(found, str) else json.dumps(found, ensure_ascii=False)) or ''
+    bash, soft = call.get('name') == 'bash', False
+    if bash:
+        text = WRITTEN.sub(r'\1', text)
+    for hit in re.finditer(pattern, text):
+        if text.startswith(DISPATCH, hit.end()):
+            continue
+        # 这一段命令：前一个 ; | & 或换行到路径为止（\| 是搜索式里的「或」，不算分隔）
+        segment = re.split(r'(?<!\\)[;|&\n]', text[:hit.start()])[-1] if bash else ''
+        if bash and WORDING.search(segment):
+            continue
+        reading = bool(READERS.match(segment)) and '>' not in segment if bash else call.get('name') in LOOKERS
+        if outside(real, tree, beneath(text, hit.end()), reading):
+            continue
+        if not (reading and REAL_CONFIG.match(text, hit.end())):
             return 'real'
-    return 'config'
+        soft = True
+    return 'config' if soft else None
 
 
 def real_touch(ticket, since):
@@ -364,11 +526,12 @@ def real_touch(ticket, since):
 
 
 def dart_check(ticket):
-    """判过前检查：印「過」或「缺：…」；缺而且这张单的工作区开着 dart_mcp_required（true 是全开，或列工作区名）才回非零。"""
+    """工單明列上機時必查。其餘有上機的 Flutter 單依工作區開關決定是否攔截。"""
     missing = dart_missing(ticket)
     print('缺：' + '、'.join(missing) if missing else '過')
     required = switch('dart_mcp_required', False)
-    return int(bool(missing) and (required is True or Path(ticket).resolve().parent.parent.parent.name in (required or ())))
+    return int(bool(missing) and (required_device(Path(ticket).read_text()) or required is True
+                                 or Path(ticket).resolve().parent.parent.parent.name in (required or ())))
 
 
 LOST = re.compile(r'Lost connection to device|DevFS\S*:? .*(?:[Ff]ail|[Ee]xception)|Failed to create DevFS'
@@ -381,6 +544,8 @@ def app_run(out, *args):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     uri, log = out / 'vm.uri', out / 'run.log'
+    if not {'--pub', '--no-pub'}.intersection(args):
+        args = (*ticket_seal.slot_pub_flags(), *args)
     for attempt in (1, 2, 3):
         uri.unlink(missing_ok=True)
         with log.open('w') as sink:
@@ -403,8 +568,25 @@ def app_run(out, *args):
         if why is None:
             print(uri.read_text().strip())
             return 0
-        with contextlib.suppress(ProcessLookupError):
+        try:
             os.killpg(child.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            # 某些執行環境不允許給整組發訊號，仍可直接回收自己啟動的子程序。
+            if child.poll() is None:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    child.terminate()
+        try:
+            child.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                child.kill()
+            try:
+                child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                print(f'無法回收啟動失敗的 flutter run（pid {child.pid}），為避免重複啟動已停止', file=sys.stderr)
+                return 1
         kept = out / f'run-失敗{attempt}.log'
         log.replace(kept)
         print(f'第 {attempt} 次啟動失敗：{why}，日誌 {kept}', file=sys.stderr)

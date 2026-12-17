@@ -20,8 +20,8 @@ BOTS = HOME / '.orca/bots'
 SKILL = 'skill-sets/director/yitiaolong/SKILL.md'
 STATE = OMP / 'orca-dispatch.json'
 FILES = ('dispatch_usage.py item-watch.py line.json line.py omp-stage.py orca-report.sh plan-dispatch.py '
-         'plan-group.py plan-run.sh plan-watch.py routing.json shadow.py ticket-output.yml '
-         'ticket-quality.py ticket-run.sh ticket_seal.py mobile-check/.claude-plugin/plugin.json mobile-check/.mcp.json').split()
+         'plan-group.py plan-run.sh plan-watch.py project_checks.py routing.json shadow.py ticket-output.yml '
+         'ticket-quality.py ticket-run.sh ticket_seal.py ticket_spec.py mobile-check/.claude-plugin/plugin.json mobile-check/.mcp.json').split()
 
 
 def require(ok, message):
@@ -106,10 +106,13 @@ def check(state):
 
 
 def active():
-    # Detached workers use snapshots, but still need reporting and patrol helpers.
-    rows = subprocess.check_output(['ps','-axo','command='], text=True).splitlines()
-    return [r for r in rows if ('plan-dispatch.py --run-locked ' in r or '/line.py run ' in r) and
-            (str(HOME) + '/') in r]
+    # 舊安裝的負責程序沒有版本鎖，仍須從程序表核對。
+    rows = subprocess.check_output(['ps','-axww','-o','command='], text=True).splitlines()
+    # 測試場使用自己的 HOME 和源碼副本，不能擋住正式安裝。
+    runner = str(AGENT / 'scripts' / 'line.py') + ' run '
+    return [row for row in rows if runner in row or
+            ('plan-dispatch.py --run-locked ' in row and str(HOME / 'project') + '/' in row
+             and '/.tmp/' not in row)]
 
 
 def orca(*args):
@@ -224,6 +227,21 @@ DISPATCH_ENTRY
 """
 
 
+# Existing installations own their workspace selection. New defaults must not
+# opt existing repositories in or out when the dispatcher itself is updated.
+WORKSPACE_KEYS = ('line', 'item_lead', 'review_lanes', 'sealed_review', 'dart_mcp_required')
+
+
+def merge_routing(local, base, new):
+    original, configured, defaults = map(json.loads, (base, local, new))
+    # Keep non-workspace policy under the existing three-way merge.
+    for name in WORKSPACE_KEYS:
+        if name in original and name in defaults:
+            defaults[name] = original[name]
+    result = merge('scripts/routing.json', dump(configured), dump(original), dump(defaults))
+    return new if json.loads(result) == json.loads(new) else result
+
+
 def prepare(src, old, options):
     files = {}
     bots = set(old.get('bots', [])) | set(options.bot)
@@ -234,7 +252,12 @@ def prepare(src, old, options):
         p = AGENT / k
         if k in old.get('base', {}):
             key = 'scripts/dispatch-inner.sh' if k == ENTRY else k
-            files[k] = v if k in options.drop_private else merge(k, old['files'][key], old['base'][k], v)
+            if k in options.drop_private:
+                files[k] = v
+            elif k == 'scripts/routing.json':
+                files[k] = merge_routing(old['files'][key], old['base'][k], v)
+            else:
+                files[k] = merge(k, old['files'][key], old['base'][k], v)
         elif os.path.lexists(p):
             require(options.adopt and p.is_file() and not p.is_symlink(), 'Unmanaged file: ' + str(p))
             local = p.read_text()
@@ -274,7 +297,12 @@ def main():
     os.umask(0o077)
     OMP.mkdir(exist_ok=True)
     lock = os.open(OMP, os.O_RDONLY)
-    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        # 背景程序與預檢持有共用鎖；更新及回退一律在原子切換前確認無在途工作。
+        read_only = op == 'status' or args.dry_run
+        fcntl.flock(lock, fcntl.LOCK_SH if read_only else fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit('Dispatch is active or updating. No files changed. Retry after the active run finishes.')
     old = json.loads(STATE.read_text()) if STATE.exists() else {}
     src = bundle()
     problems = check(old)
@@ -317,6 +345,8 @@ def main():
             and old['bots'] == new['bots'] and old['base'] == src):
         print('Already current')
         return 0
+    if old and op in ('update','reinstall','rollback'):
+        require(not active(), 'Active dispatch jobs. No files changed. Wait until the active run finishes.')
     backup = OMP/'backup'/('dispatch-'+str(time.time_ns()))
     if old and op != 'reinstall':
         atomic(backup/'previous.json', dump(old))

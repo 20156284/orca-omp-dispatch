@@ -1,13 +1,30 @@
 #!/usr/bin/env python3
-"""替身 flutter。pub get 只留依賴設定並改動 pubspec.lock；analyze 把 lib 裡含 ERR 的行報成 error，a.dart 含 BREAKB 時報在 b.dart；
+"""替身 flutter。pub get 只留依賴設定並改動 pubspec.lock，pub.fail 寫幾就先失敗幾次；analyze 把 lib 裡含 ERR 的行報成 error，a.dart 含 BREAKB 時報在 b.dart；
 run 照 flutter.seq 一行一次演：ok 寫出 VM 地址後掛著，lost 印斷線後掛著，die 直接退出，late 寫出地址兩秒後才斷線。"""
 import sys
 import time
 from pathlib import Path
 
 if sys.argv[1:3] == ['pub', 'get']:
+    fail = Path.home().parent / 'pub.fail'
+    left = int(fail.read_text()) if fail.exists() else 0
+    if (fail.parent / 'pub.override').exists() and not Path('pubspec_overrides.yaml').exists():
+        sys.exit('missing override')
+    if left:
+        fail.write_text(str(left - 1))
+        print('Resolving dependencies...\nBecause lab depends on gone ^1.0.0 which doesn\'t exist, version solving failed.', file=sys.stderr)
+        sys.exit(1)
     Path('.dart_tool').mkdir(exist_ok=True)
     Path('.dart_tool/package_config.json').write_text('{}')
+    plugin = Path('macos/Flutter/GeneratedPluginRegistrant.swift')
+    if plugin.is_file():
+        plugin.write_text('//\n//  Generated file. Do not edit.\n//\n// pub get\n')
+    for platform in ('linux', 'windows'):
+        folder = Path(platform) / 'flutter'
+        for name in ('generated_plugin_registrant.cc', 'generated_plugins.cmake'):
+            path = folder / name
+            if path.is_file():
+                path.write_text(path.read_text().replace('existing', 'regenerated'))
     with open('pubspec.lock', 'a') as lock:
         lock.write('# pub get\n')
     sys.exit(0)
@@ -25,6 +42,9 @@ if sys.argv[1] == 'run':
     if act != 'ok':
         print('Lost connection to device.', flush=True)
     time.sleep(600)
+if '--no-fatal-infos' not in sys.argv and 'INFO_ONLY' in Path('lib/a.dart').read_text():
+    print('  info • 命名 • lib/a.dart:1:1 • naming\n1 issue found.')
+    sys.exit(1)
 found = [f'  error • 壞掉的一行 • {file}:1:1 • bad_line' for file in sorted(map(str, Path('lib').rglob('*.dart'))) if 'ERR' in Path(file).read_text()]
 if 'BREAKB' in Path('lib/a.dart').read_text():
     found.append('  error • 被 a.dart 弄壞 • lib/b.dart:1:1 • broken_import')

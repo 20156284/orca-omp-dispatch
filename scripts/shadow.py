@@ -140,6 +140,11 @@ class Slot:
     def start(self, branch, base):
         """切到这张单的分支；base 给 None 是接着已有的分支做。上一个占用者被杀时留下的半成品先记在它自己的分支上。
         回这张单自己有没有留下半成品。"""
+        # 建工作樹留給工人執行，不讓排程器卡在某個倉的 Git 操作上。
+        if not (self.path / '.git').exists():
+            with self.shadow.queue():
+                self.shadow.git('worktree', 'prune')
+                self.shadow.git('worktree', 'add', '-q', '--detach', str(self.path), 'main')
         self.evict()
         if self.merging():
             self.git('merge', '--abort')
@@ -206,9 +211,19 @@ class Shadow:
             (self.home / 'index.lock').unlink(missing_ok=True)
             yield
 
-    def ensure(self):
+    def check_branch(self, expected):
+        """只讀原倉的分支名。不同分支可以指向同一個提交，不能以提交號代替。"""
+        if not expected:
+            return
+        actual = run(['git', 'symbolic-ref', '-q', 'HEAD'], self.repo, ok=(0, 1)).stdout.strip()
+        if actual != 'refs/heads/' + expected:
+            current = actual.removeprefix('refs/heads/') or 'detached HEAD'
+            raise GitError(f'原倉分支要求 {expected}，目前 {current}。保留成果，未切換分支；請核對後續跑')
+
+    def ensure(self, expected=None):
         """没有影子仓就建；再把原仓和主线对齐。回被人工改动挡住、没能写回原仓的文件。"""
         with self.queue():
+            self.check_branch(expected)
             if not (self.home / 'HEAD').is_file():
                 run(['git', 'init', '-q', '--bare', '-b', 'main', str(self.home)], self.home.parent)
                 # 影子仓推不出去、只在本机，自己的 hook 和身份；全局忽略名单不套用，免得漏掉仓里的 test/
@@ -216,7 +231,7 @@ class Shadow:
                                    ('user.name', 'shadow'), ('user.email', 'shadow@local')):
                     self.git('config', key, value)
                 (self.home / 'info' / 'exclude').write_text('\n'.join(SETTINGS['exclude']) + '\n')
-            return self._settle()
+            return self._settle(expected)
 
     def _snapshot(self):
         """原仓工作树现况记成 real 上的一个提交；没变化不记。"""
@@ -246,8 +261,12 @@ class Shadow:
         lines = done.stdout.split('\n')
         return lines[0], [] if done.returncode == 0 else lines[1:lines.index('', 1)]
 
-    def _sync_in(self):
-        real, main = self._snapshot(), self.rev('main')
+    def _sync_in(self, real=None):
+        real, main = real or self._snapshot(), self.rev('main')
+        if main and real != main and self.rev('real^{tree}') == self.rev('main^{tree}'):
+            # 人工撤回了冲突的编辑，内容与主线一致，不制造一次无效合并。
+            self.git('update-ref', 'refs/heads/real', main)
+            return
         base = self.git('merge-base', main, real).stdout.strip() if main else None
         if base == real:
             return
@@ -260,11 +279,14 @@ class Shadow:
         commit = self.git('commit-tree', tree, '-p', main, '-p', real, '-m', '并入原仓的人工改动').stdout.strip()
         self.git('update-ref', 'refs/heads/main', commit)
 
-    def _write_back(self):
-        """把原仓工作树从 real 带到 main。动到的文件被人工改过就一个都不写，回这些文件。"""
-        real, main = self.rev('real'), self.rev('main')
-        if self.rev('real^{tree}') != self.rev('main^{tree}'):
+    def _write_back(self, main=None, expected=None, check=None):
+        """把原仓工作树从 real 带到指定提交。动到的文件被人工改过就一个都不写，回这些文件。"""
+        self.check_branch(expected)
+        real, main = self.rev('real'), main or self.rev('main')
+        if self.rev('real^{tree}') != self.rev(main + '^{tree}'):
             self.git('update-index', '-q', '--refresh', tree=True, ok=(0, 1))
+            if check:
+                check()
             done = self.git('read-tree', '-m', '-u', real, main, tree=True, ok=(0, 1, 128))
             if done.returncode:
                 blocked = re.findall(r"'(.+?)'", done.stderr)
@@ -275,7 +297,7 @@ class Shadow:
             self.git('update-ref', 'refs/heads/real', main)
         return []
 
-    def _settle(self):
+    def _settle(self, expected=None):
         """原仓的人工改动收进主线，主线上已合并的改动写回原仓；回被挡住的文件，原仓里它们原样留着。"""
         try:
             self._sync_in()
@@ -283,39 +305,56 @@ class Shadow:
             return conflict.files
         finally:
             self._upstream()
-        return self._write_back()
+        return self._write_back(expected=expected)
 
-    def merge(self, branch):
+    def merge(self, branch, retry=False, expected=None, check=None):
         """主线快进到这张单并写回原仓，回（提交，被人工改动挡住没写回的文件）。
         主线已经往前走了就不动、回 None：调用方先把主线并进分支、过了闸再来，主线上每一步都是验过的内容。"""
         with self.queue():
+            self.check_branch(expected)
             main, tip = self.rev('main'), self.rev(branch)
+            # 先看派工期间原仓的改动。不能自动合并的留在原仓，由人处理；
+            # 能合并的也必须先进入主线，再由调用方对合并版本过闸、按需重验。
+            real = self._snapshot()
+            if real != main or retry:
+                _, conflicts = self._merge_tree(tip, real)
+                if conflicts:
+                    return tip, conflicts
+            try:
+                self._sync_in(real)
+            except SyncConflict as conflict:
+                return tip, conflict.files
+            self._upstream()
+            main = self.rev('main')
             if self.git('merge-base', '--is-ancestor', tip, main, ok=(0, 1)).returncode:
                 if self.git('merge-base', '--is-ancestor', main, tip, ok=(0, 1)).returncode:
                     return None
-                self.git('update-ref', 'refs/heads/main', tip)
+                target = tip
+            else:
+                target = main
             checkpoint('merged')
-            return tip, self._settle()
+            # 写回被挡时不发布这张单，下次直接重试。写回后若中断，real 已指向
+            # 受验提交，下次 ensure 会把 main 快进到它。
+            if check:
+                check()
+            blocked = self._write_back(target, expected, check)
+            if not blocked and target != main:
+                self.git('update-ref', 'refs/heads/main', target)
+            return target, blocked
 
     def claim(self, prefer=None):
-        """领一个槽位，没有空的就等。prefer 是要接着做的分支：哪个槽位上一次做的是它就领哪个。"""
+        """只試領一次。續跑優先找回原槽位，未領到的工單留在排程器內。"""
         every = range(1, SETTINGS['slots'] + 1)
-        while True:
-            wanted = [i for i in every if prefer and (mark := self.home / f'slot-{i}.branch').is_file() and mark.read_text() == prefer]
-            for index in wanted or every:
-                handle = open(self.home / f'slot-{index}.lock', 'w')
-                try:
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    handle.close()
-                    continue
-                path = self.repo.parent / f'.wt-{self.repo.name}-{index}'
-                if not (path / '.git').exists():
-                    with self.queue():
-                        self.git('worktree', 'prune')
-                        self.git('worktree', 'add', '-q', '--detach', str(path), 'main')
-                return Slot(self, index, path, handle)
-            time.sleep(0.5)
+        wanted = [i for i in every if prefer and (mark := self.home / f'slot-{i}.branch').is_file() and mark.read_text() == prefer]
+        for index in wanted or every:
+            handle = open(self.home / f'slot-{index}.lock', 'a')
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                handle.close()
+                continue
+            return Slot(self, index, self.repo.parent / f'.wt-{self.repo.name}-{index}', handle)
+        return None
 
     def _intents(self):
         path = self.home / 'intents.json'
@@ -341,8 +380,7 @@ class Shadow:
     def ready(self, key):
         """比自己先登记、又改同一个文件的单都结束了才轮到；回挡着自己的那张单，没有回 None。"""
         with self.queue():
-            path, data = self._intents()
-            self._store(path, data)
+            _, data = self._intents()
             mine = next(item for item in data['items'] if item['key'] == key)
             return next((item['name'] for item in data['items']
                          if item['order'] < mine['order'] and set(item['files']) & set(mine['files'])), None)

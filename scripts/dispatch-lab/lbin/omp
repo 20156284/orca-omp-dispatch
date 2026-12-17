@@ -19,7 +19,8 @@ control = ticket.parent / 'ctl.json'
 ctl = json.loads(control.read_text()).get(ticket.stem, {})
 last = ticket.read_text().rsplit('\n## ', 1)[-1].split('\n', 1)[0]
 unmerged = subprocess.run(['git', 'diff', '--name-only', '--diff-filter=U'], capture_output=True, text=True).stdout.split()
-kind = ('複核' if prompt.startswith('只讀複核') else '抽查' if prompt.startswith('只讀抽查') else '取證' if '你是獨立介面測試員' in prompt
+kind = ('取證員' if prompt.startswith('你是取证员') else '複核' if prompt.startswith('只讀複核') else '抽查' if prompt.startswith('只讀抽查')
+        else '取證' if '你是獨立介面測試員' in prompt
         else ('重驗' if '主線併入了這些檔的改動' in prompt else '驗收') if '你是施工工人' not in prompt else '解衝突' if unmerged
         else '續做' if '上次施工中断' in prompt else '返工' if '輪打回' in last else '修閘' if '編譯閘' in last else '施工')
 calls, results = [], []
@@ -74,10 +75,20 @@ def leave(code):
 
 
 note('start')
-# 提示詞裡有沒有帶上：領好的模擬器、槽位的基準換算、等 VM 地址的命令、靜態驗收、先定入口、操作預算、沿用已通過的驗收點
+if '--only-mcp=dart,mobile-check:marionette' in args:
+    note('attached')
+if '--only-mcp=none' in args and '--skill' not in args:
+    note('generic')
+if 'Marionette 未掛載' in prompt:
+    note('unavailable')
+# 提示詞裡有沒有帶上：領好的模擬器、槽位的基準換算、等 VM 地址的命令、靜態驗收、先定入口、操作預算、沿用已通過的驗收點、
+# 工作樹沒有的東西照原路徑讀、審查邊核邊寫
 static = '本單靜態驗收' in prompt
 for mark, text in (('device', '已替这张单领好共用的安卓模拟器'), ('slotrule', 'git diff upstream'), ('apprun', 'omp-stage.py\' app-run'),
-                   ('static', '本單靜態驗收'), ('entry', '上机前先定入口'), ('budget', '操作有预算'), ('carry', '這幾點不重驗')):
+                   ('static', '本單靜態驗收'), ('entry', '上机前先定入口'), ('budget', '操作有预算'), ('carry', '這幾點不重驗'),
+                   ('craft', '验证单不代做'), ('beyond', '寫絕對路徑唯讀'), ('stepwise', '審查檔邊核邊寫'),
+                   ('ordered', '等連線成功後再讀取'), ('singlecmd', '不能接管線或 2>&1'),
+                   ('directproof', '單用 fv.mjs 或截圖不計入'), ('visual', '需目視的點'), ('incoming', '主線併入.diff'), ('prior', '逐點判斷影響'), ('eyes', '負責人寫了解除阻塞說明')):
     if text in prompt:
         note(mark)
 emit(type='agent_start')
@@ -93,6 +104,15 @@ if kind in ('複核', '抽查'):
 if kind == '取證':
     Path(re.search(r'寫入 (\S+?)。', prompt)[1]).write_text('替身取證\n')
     leave(0)
+if kind == '取證員':
+    # collect：取證員亂改倉裡的檔；成品放證據目錄，第幾次交的寫在裡面
+    for change in ctl.get('collect', []):
+        edit(*change)
+    proof = ticket.parent / '證據' / ticket.stem
+    proof.mkdir(parents=True, exist_ok=True)
+    (proof / '成品.txt').write_text(f'第 {turn("collect") + 1} 次交的成品\n')
+    Path(re.search(r'最后把回执写到 (\S+)（', prompt)[1]).write_text('替身回執\n')
+    leave(0)
 if kind in ('驗收', '重驗'):
     seen = turn('review')
     verdicts = ctl.get('review', ['过'])
@@ -101,27 +121,40 @@ if kind in ('驗收', '重驗'):
         edit('a.txt', '', '審查員亂改\n')
     for name, arguments, ok in ctl.get('calls', []):
         call(name, arguments, ok)
+    for command, code in ctl.get('checks', []):
+        call('bash', {'command':command}, code == 0)
+        results[-1].update(toolName='bash', details={'trace':{'status':code}})
     time.sleep(ctl.get('review_sleep', 0))
     # 逐點寫結果：靜態驗收時，要上機的驗收點判不適用
     points = re.findall(r'(?m)^\d+\. (.+)$', ticket.read_text().split('## 驗收點', 1)[1].split('\n## ', 1)[0])
     rows = ''.join(f'- 驗收點 {number}｜' + ('不適用｜靜態驗收：改動不影響行為\n' if static and re.search('上機|溢出|運行時', text)
                                           else '通過｜`git diff main...HEAD`\n') for number, text in enumerate(points, 1))
-    # pass_points：沒判過時這幾點仍判通過並各留一份證據原件，其餘未驗
+    # pass_points：沒判過時這幾點仍判通過並各留一份證據原件，其餘未驗；結論給「未完成」是審查寫到一半會話就斷了
     proof = ticket.parent / '證據' / ticket.stem
+    if 'runtime' in ctl:
+        (proof / 'run.log').write_text(ctl['runtime'])
+        rows = rows.replace('2｜通過｜`git diff main...HEAD`', f'2｜通過｜{proof}/run.log')
     partial = ''
     for number in range(1, len(points) + 1) if ctl.get('pass_points') else ():
         if number in ctl['pass_points']:
             (proof / f'p{number}.txt').write_text(f'驗收點 {number} 的證據\n')
         partial += f'- 驗收點 {number}｜' + (f'通過｜{proof}/p{number}.txt\n' if number in ctl['pass_points'] else '未驗｜卡在外部條件\n')
     body = {'过': rows, '打回': '- a.txt:1 驗收點沒做到\n打回類型：邏輯\n'}.get(verdict, partial or '卡在外部條件\n')
+    if verdict == '阻塞' and ctl.get('handoff'):
+        body = '- 接手：' + ctl['handoff'] + '\n' + body
+    if kind == '重驗' and ctl.get('neutral'):
+        body += '併入影響：無\n'
     Path(re.search(r'(?:把结论写到|審查寫到) (\S+?)[（，]', prompt)[1]).write_text(f'{verdict}\n{body}')
-    leave(0)
+    leave(int(verdict == '未完成'))
 if kind == '解衝突':
     if ctl.get('resolve', True):
         for file in unmerged:
             edit(file, '', '')
             Path(file).write_text(re.sub(r'(?m)^(<<<<<<<|=======|>>>>>>>).*\n', '', Path(file).read_text()))
 else:
+    # build_calls：施工會話多記幾次工具呼叫（例如讀工單、寫回執）
+    for name, arguments, ok in ctl.get('build_calls' if kind == '施工' else 'retry_calls', []):
+        call(name, arguments, ok)
     for index, change in enumerate(ctl.get('rework' if kind in ('返工', '修閘') else 'edits', [])):
         edit(*change)
         # half：改完第一個檔就停住，模擬做到一半被殺
@@ -138,5 +171,6 @@ else:
     time.sleep(ctl.get('sleep', 0))
     if kind == '施工' and ctl.get('fail_first'):
         leave(1)
-Path(re.search(r'最后把回执写到 (\S+)（', prompt)[1]).write_text('替身回執\n')
+receipts = ctl.get('receipts', ['替身回執'])
+Path(re.search(r'最后把回执写到 (\S+)（', prompt)[1]).write_text(receipts[min(turn('receipt'), len(receipts)-1)] + '\n')
 leave(0)

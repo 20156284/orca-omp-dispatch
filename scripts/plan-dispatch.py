@@ -15,6 +15,7 @@ import uuid
 
 import dispatch_usage
 import ticket_seal
+import ticket_spec
 
 scripts = Path(__file__).resolve().parent
 # 歸檔會把需求目錄（含 .腳本 副本）搬走，收尾回報改用共用目錄
@@ -56,7 +57,7 @@ def schedule():
     waves = defaultdict(lambda: defaultdict(list))
     for ticket in tickets:
         header = ticket.read_text().split('\n## 第 ', 1)[0]
-        repos = re.findall(r'(?m)^- 倉：`(/[^`\n]+)`[ \t]*$', header)
+        repos = ticket_spec.repos(header)
         if len(repos) != 1 or not Path(repos[0]).is_dir():
             raise ValueError(f'{ticket.name} 缺少唯一有效的倉庫絕對路徑')
         labels = re.findall(r'(?m)^- 波次[:：](.*)$', header)
@@ -187,7 +188,7 @@ def recover():
 
 
 SNAPSHOT = ['plan-dispatch.py', 'plan-group.py', 'plan-watch.py', 'ticket-run.sh', 'ticket-quality.py',
-            'ticket_seal.py', 'omp-stage.py', 'dispatch_usage.py', 'ticket-output.yml', 'routing.json']
+            'ticket_seal.py', 'ticket_spec.py', 'project_checks.py', 'omp-stage.py', 'dispatch_usage.py', 'ticket-output.yml', 'routing.json']
 # 副本雜湊另記在需求目錄外，續跑前核對；副本被改就不跑
 versions_log = Path.home() / '.omp/agent/dispatch-scripts.jsonl'
 
@@ -278,7 +279,7 @@ def lined():
     工单的仓全在名单里才走；只有一部分在就拒派，同一个仓不能新旧线混跑。"""
     listed = json.loads((scripts / 'routing.json').read_text()).get('line', ())
     repos = {Path(found).resolve() for ticket in tickets
-             for found in re.findall(r'(?m)^- 倉：`(/[^`\n]+)`[ \t]*$', ticket.read_text().split('\n## 第 ', 1)[0])}
+             for found in ticket_spec.repos(ticket.read_text())}
     roots = [Path.home() / 'project' / name for name in listed]
     # macOS 的 resolve() 保留呼叫者的大小寫。只認磁碟上確實相同的目錄。
     def included(repo):

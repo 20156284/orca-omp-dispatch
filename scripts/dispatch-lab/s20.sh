@@ -32,14 +32,14 @@ BADCONN='{"name":"mcp__dart_vm_service","arguments":{"command":"connect","uri":"
 CONN='{"name":"bash","arguments":{"command":"mcp__dart_vm_service connect --appUri ws://127.0.0.1:1/t=/ws"},"result":"Successfully connected to ws://127.0.0.1:1/t=/ws."}'
 ERRS='{"name":"mcp__dart_get_runtime_errors","arguments":{},"result":"No runtime errors found."}'
 BADERRS='{"name":"mcp__dart_get_runtime_errors","arguments":{},"result":"Error: not connected","isError":true}'
-TREE='{"name":"bash","arguments":{"command":"mcp__dart_widget_inspector get_widget_tree --summaryOnly --appUri ws://127.0.0.1:1/t=/ws > tree.json; wc -c tree.json"},"result":"Successfully connected to ws://127.0.0.1:1/t=/ws.\n559311 tree.json"}'
+TREE='{"name":"bash","arguments":{"command":"mcp__dart_widget_inspector get_widget_tree --summaryOnly --appUri ws://127.0.0.1:1/t=/ws"},"result":"Widget tree summary"}'
 ANALYZE='{"name":"mcp__dart_analyze_files","arguments":{"roots":[]},"result":"No errors"}'
 
 echo "===== D0 開關關著、派工照舊：標準替身跑一單封存，帳本多一欄 dart 計數，檢查不上機的單回「過」"
 mk D0 工單-1-測試 一般 '`a.txt`'; go D0 "$PASS" | tail -1; python3 -B -c "import json,sys;print('  帳本 dart：',[json.loads(l)['dart'] for l in open(sys.argv[1]) if json.loads(l)['plan']==sys.argv[2]])" "$HOME/.omp/agent/dispatch-usage.jsonl" "$(plan_of D0)"
 check D0
 
-printf 'name: lab\n' >"$REPO/pubspec.yaml"
+printf 'name: lab\nflutter: {}\n' >"$REPO/pubspec.yaml"
 echo "===== D1 上機驗收但只查說明、只連線、連線報錯、靜態分析：有效呼叫 0 → 缺（讀錯、讀樹都缺）"
 mk D1 工單-1-測試 一般 '`a.txt`'
 printf '\n介面驗收點：頁面間距\n' >>"$(plan_of D1)/工單-1-測試.md"

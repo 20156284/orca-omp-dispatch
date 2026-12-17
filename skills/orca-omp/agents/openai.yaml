@@ -1,0 +1,4 @@
+interface:
+  display_name: "Orca × OMP 派工"
+  short_description: "由 OMP 分工、驗收及跟進同一事項，傳話員僅原文轉交"
+  default_prompt: "用 $orca-omp 按已綁定的角色處理本次請求。傳話員只轉達原文，主代理只在授權範圍內執行。"

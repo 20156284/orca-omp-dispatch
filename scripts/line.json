@@ -1,12 +1,14 @@
 {
   "slots": 3,
   "keep": ["pubspec.lock", "android/key.properties", "android/*.jks", "android/app/*.jks", ".fvm/flutter_sdk"],
-  "exclude": [".tmp/", "tmp/", "/var/"],
+  "exclude": [".tmp/", "tmp/", "/var/", "/_tickets/", "/_archive/", "/.shadow/", "node_modules/", "/.local-deps/"],
   "shared": ["pubspec.yaml", "pubspec.lock", "config.json", "lib/main.dart"],
   "worker_retries": 1,
   "conflict_retries": 1,
   "look_cap": 8,
   "linger_seconds": 1800,
+  "idle_seconds": 1200,
   "resume_hours": 24,
-  "resumes": 5
+  "resumes": 5,
+  "pub_retry_seconds": 30
 }

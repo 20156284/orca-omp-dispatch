@@ -10,6 +10,35 @@ import unicodedata
 from pathlib import Path
 
 import dispatch_usage
+from ticket_spec import android_run_required, device_policy, device_target, ticket_kind
+
+
+def slot_pub_flags():
+    """槽位已備妥依賴時，分析和啟動不重跑 pub get，以免再次改寫註冊檔。"""
+    if os.getenv('TICKET_SLOT') != '1' or Path(os.getenv('TICKET_REVIEW_TREE') or '/').resolve() != Path.cwd():
+        return []
+    config = Path('.dart_tool/package_config.json')
+    if not config.is_file() or not Path('pubspec.yaml').is_file():
+        return []
+    for name in ('pubspec.yaml', 'pubspec_overrides.yaml', 'pubspec.lock'):
+        path = Path(name)
+        if path.is_file() and path.stat().st_mtime_ns > config.stat().st_mtime_ns:
+            return []
+    return ['--no-pub']
+
+
+# 顯式指定退出碼的命令只核對本輪工具結果，不把工單內容交給 shell 執行。
+EXIT_ZERO = re.compile(r'`([^\n`]+)`[ \t]*[，,]?[ \t]*的?[ \t]*'
+                       r'(?:退出[碼码]|exit(?:[ _-]?code)?)[ \t]*(?:必須|必须|應|应)?[ \t]*[=：:為为]?[ \t]*0(?!\d)', re.I)
+SLOT_VERIFY = re.compile(r'node\s+(?:\./)?scripts/verify\.mjs(?:\s+\S+)?')
+
+
+def exit_commands(text):
+    return {m[1].strip() for m in EXIT_ZERO.finditer(text) if m[1].strip()}
+
+
+def command_key(command):
+    return hashlib.sha256(command.strip().encode()).hexdigest()
 
 
 def digest(path):
@@ -23,13 +52,31 @@ def digest(path):
     return value.hexdigest()
 
 
-def fingerprint(path):
-    """证据原件的哈希：文件算内容，目录算里面每个文件的相对路径和内容；不存在回 None。"""
+# 僅忽略本單證據根目錄下由 judge、deliver 和 app_run 自動更新的檔案。
+# 逐點明列的單檔、子目錄與其他同名檔仍須核對內容。
+RUNTIME_FILES = {'送驗.diff', '主線併入.diff', 'run.log', 'run.pid', 'vm.uri',
+                 'run-失敗1.log', 'run-失敗2.log', 'run-失敗3.log'}
+
+
+def fingerprint(path, ticket=None):
+    """檔案核對內容；目錄核對相對路徑及內容，排除派工自身的運行紀錄。"""
     path = Path(path)
     if not path.is_dir():
         return digest(path)
-    return hashlib.sha256('\n'.join(f'{file.relative_to(path)} {digest(file)}'
-                                    for file in sorted(path.rglob('*')) if file.is_file()).encode()).hexdigest()
+    own = ticket is not None and path.absolute() == (ticket.parent / '證據' / ticket.stem).absolute()
+    files = (f for f in sorted(path.rglob('*')) if f.is_file()
+             and not (own and f.parent == path and f.name in RUNTIME_FILES))
+    return hashlib.sha256('\n'.join(f'{f.relative_to(path)} {digest(f)}' for f in files).encode()).hexdigest()
+
+
+def matches(path, sha, ticket):
+    """舊紀錄含派工檔，只有整份舊指紋仍相符時才沿用。"""
+    path = Path(path)
+    if not path.exists():
+        return False
+    if sha is None or sha == fingerprint(path, ticket):
+        return True
+    return path == ticket.parent / '證據' / ticket.stem and path.is_dir() and sha == fingerprint(path)
 
 
 def original(text):
@@ -343,3 +390,15 @@ def construction_reusable(ticket):
     ticket = Path(ticket)
     return bool(state and digest(ticket) == state['ticket_sha']
                 and digest(ticket.with_name('回執-' + ticket.name)) == state['receipt_sha'])
+
+if __name__ == '__main__':
+    import sys
+    if len(sys.argv) != 4 or sys.argv[1] != 'policy':
+        sys.exit('usage: ticket_seal.py policy TICKET REPO')
+    ticket = Path(sys.argv[2])
+    try:
+        text = ticket.read_text()
+        device, onsite = device_policy(text, Path(sys.argv[3]))
+    except (ValueError, OSError) as error:
+        sys.exit(f'{ticket.name} {error}')
+    print(ticket_kind(text), int(device), onsite or 'auto', device_target(text) or 'auto')

@@ -36,7 +36,7 @@ def orca(*args):
 
 # 事项列表每行只露出标题前十几个字，球在谁手上只能写成很短的标题前缀
 LEAD=re.compile(r'^〔[^〕]*〕')
-STAGES=(('排隊',re.compile(r'排隊：|等同倉驗收退場')),('驗收',re.compile(r'開始驗收|驗收結論')),('施工',re.compile(r'施工 |打回 |編譯閘退回')))
+STAGES=(('排隊',re.compile(r'排隊：|等同倉驗收退場')),('驗收',re.compile(r'開始驗收|合併後重驗|驗收結論')),('施工',re.compile(r'施工 |打回 |編譯閘退回')))
 
 
 def leads(plan):
@@ -54,8 +54,10 @@ def retitle(number,lead):
     if not isinstance(item,dict) or not isinstance(item.get('title'),str):
         return None
     title=(f'〔{lead}〕' if lead else '')+LEAD.sub('',item['title'])
-    if title!=item['title']:
-        orca('bot','item','set',number,'--title',title)
+    if title!=item['title'] and not item.get('question') and item.get('status') not in ('done','canceled','cancelled','needs_you'):
+        expected=('--expected-version',str(item['version'])) if item.get('version') is not None else ()
+        changed=orca('bot','item','set',number,'--title',title,*expected) or {}
+        return changed.get('item') or (orca('bot','item','show',number) or {}).get('item')
     return item
 
 
@@ -81,65 +83,156 @@ def link_patrol(plan):
     orca('bot','item','link',found.split()[0],'automation:'+patrol)
 
 
+pending_bind={}
+
+
+def match_plan(plan, rows):
+    """只認原對話的完整需求名。事項列表沒有留言，剛開的事項再核活動記錄。"""
+    pattern=re.compile(r'(?<![\w-])'+re.escape(plan.name)+r'(?![\w-])')
+    recent=[]
+    candidates=[]
+    for item in rows:
+        if not isinstance(item,dict) or not isinstance(item.get('number'),int):
+            continue
+        if item.get('status') in ('done','canceled','cancelled'):
+            continue
+        if any(pattern.search(str(item.get(k) or '')) for k in ('title','description','doneMeans')):
+            candidates.append(item['number'])
+        elif (item.get('createdAt') or 0)>1000*(time.time()-120):
+            recent.append(item)
+    if not candidates:
+        for item in recent[:3]:
+            events=(orca('bot','item','show',str(item['number'])) or {}).get('events',[])
+            if any(e.get('kind')=='commented' and pattern.search(str(e.get('data',{}).get('text',''))) for e in events):
+                candidates.append(item['number'])
+    return candidates, recent
+
+
+def sync_busy(plan):
+    """長階段未出新進度時校正等待，不留言、不叫醒 Bot、不改終態或需要人的事項。"""
+    if not os.environ.get('ORCA_AGENT_SESSION_ID'):
+        return
+    def sync():
+        found=item_of(plan, plan in pending_bind)
+        if not found:
+            return
+        number=found.split()[0]
+        item=(orca('bot','item','show',number) or {}).get('item') or {}
+        if item.get('status')=='waiting' and not item.get('question') and item.get('version') is not None:
+            orca('bot','item','set',number,'--expected-version',str(item['version']),'--status','in-progress')
+    return notes.submit(sync)
+
+
 unmatched=set()
 last={}
-# 留言按節點先後逐條送；程序結束前會等它送完。orca 一次失敗就不再送，免得逐條逾時拖慢收尾
+# 留言按節點先後逐條送；程序結束前會等它送完。普通留言暫時失敗只短暫退避，不影響狀態與最後一次回報
 notes=ThreadPoolExecutor(max_workers=1)
-muted=[]
+retry_after={}
 
 
-def item_of(plan,create=False):
+def item_of(plan,create=False,final=False):
     """這個需求的 Orca 事項編號，記在需求目錄 .orca-事項；原對話沒有提到它的事項時，create 才新開一個「派工進度」事項。"""
     plan=Path(plan)
     mark=plan/'.orca-事項'
     if mark.is_file():
         return mark.read_text().strip() or None
-    if plan in unmatched:
+    create=create or plan in pending_bind
+    if not create and plan in unmatched:
         return None
     listed=orca('bot','item','list','--here','--limit','100')
     if listed is None:
-        muted.append(plan)
+        if create:
+            pending_bind.setdefault(plan,time.monotonic())
         return None
     rows=listed.get('items')
-    found=next((str(i['number']) for i in rows if isinstance(i,dict) and isinstance(i.get('number'),int)
-                and plan.name in json.dumps(i,ensure_ascii=False)),None) if isinstance(rows,list) else None
+    if not isinstance(rows,list):
+        return None
+    matches,recent=match_plan(plan,rows)
+    if len(matches)>1:
+        print(f'{plan.name} 有多張相關事項 {matches}，請寫 .orca-事項 指定一張，不另建',flush=True)
+        return None
+    found=str(matches[0]) if matches else None
     if not found and create:
+        # Bot 剛開事項，派工後才把需求名寫入留言。等後續進度再核，不讓施工等。
+        if not final and recent and time.monotonic()-pending_bind.setdefault(plan,time.monotonic())<12:
+            return None
+        if mark.is_file():
+            return mark.read_text().strip() or None
         item=(orca('bot','item','add','--title','派工進度 · '+plan.name,'--status','in-progress',
                    '--description',f'需求目錄：{plan}\n派工腳本自動更新：每次狀態變化留一條，結束時改狀態。') or {}).get('item')
-        # 「自動」標記腳本自己開的事項，只有這種才改狀態；沿用 Bot 的事項只留言
+        # 「自動」只標記腳本自己開的事項，沿用 Bot 的事項不代為關閉。
         found=f"{item['number']} 自動" if isinstance(item,dict) and isinstance(item.get('number'),int) else None
     if found:
-        mark.write_text(found)
+        pending_bind.pop(plan,None)
+        try:
+            with mark.open('x') as out:
+                out.write(found)
+        except FileExistsError:
+            return mark.read_text().strip() or None
     else:
         unmatched.add(plan)
     return found
 
 
-def note(plan,text,status=None,create=False,reason=None,lead=None):
+def note(plan,text,status=None,create=False,reason=None,lead=None,final=False):
     """把進度寫進這個需求的 Orca 事項，不喚醒 Bot；同一句不重複寫。交給背景線程送，不拖住派工和鎖。
     status 給 in-progress、waiting 或 done 時順帶改事項狀態。lead 是標題前綴，不給就從這句話判，空字串是去掉。"""
     if not os.environ.get('ORCA_AGENT_SESSION_ID') or (status is None and last.get(str(plan))==text):
         return None
     last[str(plan)]=text
     def send():
+        # 留言與狀態分開。逾時可能已寫入，收尾補送先核對原事項，不能再開一張。
+        found=item_of(plan,create,final)
+        if not found and final:
+            found=item_of(plan,False,True)
+        if not found:
+            if final:
+                print('Orca 收尾未綁定事項，請核對 .orca-事項',flush=True)
+            return
+        number,*owned=found.split()
+        if final or time.monotonic()>=retry_after.get(plan,0):
+            sent=orca('bot','item','comment',number,'--text',text)
+            if sent is None and final:
+                record=orca('bot','item','show',number)
+                if record and isinstance(record.get('events'),list):
+                    if any(e.get('kind')=='commented' and (e.get('data') or {}).get('text')==text for e in record['events']):
+                        sent=record
+                    else:
+                        sent=orca('bot','item','comment',number,'--text',text)
+            if sent is None:
+                retry_after[plan]=time.monotonic()+15
+                print(f'Orca #{number} 留言未確認，仍獨立同步狀態',flush=True)
+            else:
+                retry_after.pop(plan,None)
+        mark=(lead_of(text) if lead is None else lead) if leads(plan) else None
+        if not status and mark is None:
+            return
+        # 每次重試都按最新版本判斷，保留提問、終態與 Bot 自己負責關閉的事項。
+        for attempt in range(3 if final else 2):
+            if attempt:
+                time.sleep(0.2*attempt)
+            item=retitle(number,mark) if mark is not None and not attempt else (orca('bot','item','show',number) or {}).get('item')
+            if not status:
+                return
+            if not isinstance(item,dict) or not item.get('status'):
+                continue
+            now=item['status']
+            if (now not in ('planned','in_progress','waiting') or item.get('question')
+                    or not owned and status=='done' or status.replace('-','_')==now):
+                return
+            expected=('--expected-version',str(item['version'])) if item.get('version') is not None else ()
+            changed=orca('bot','item','set',number,'--status',status,*expected,
+                         *(('--note','；'.join((reason or text).splitlines())[:200]) if status=='waiting' else ()))
+            if changed is not None:
+                return
+        print(f'Orca #{number} 狀態未同步至 {status}，請核對該事項',flush=True)
+    def safe_send():
         try:
-            found=None if muted else item_of(plan,create)
-            if not found:
-                return
-            number,*owned=found.split()
-            if orca('bot','item','comment',number,'--text',text) is None:
-                muted.append(plan)
-                return
-            mark=(lead_of(text) if lead is None else lead) if leads(plan) else None
-            item=None if mark is None else retitle(number,mark)
-            # Bot 自己开的事项也跟着改状态，但不替它关、不重开它关掉的，也不动它挂着问题的「需要你」
-            theirs=bool(item) and status in ('in-progress','waiting') and item.get('status') in ('planned','in_progress','waiting')
-            if status and (owned or theirs):
-                # Orca 的等待原因只收一行、200 字內；全文已在上面的留言裡
-                orca('bot','item','set',number,'--status',status,*(('--note','；'.join((reason or text).splitlines())[:200]) if status=='waiting' else ()))
-        except Exception:
-            muted.append(plan)
-    return notes.submit(send)
+            send()
+        except Exception as exc:
+            # 短暫異常不能打斷交付或令其後所有不同階段靜默。
+            print(f'Orca 回報失敗 {type(exc).__name__}，保留本機事件',flush=True)
+    return notes.submit(safe_send)
 
 
 def last_activity(plan,names):

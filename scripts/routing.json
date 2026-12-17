@@ -1,18 +1,16 @@
 {
   "policy": "v4",
-  "review_lanes": {
-    "W": 4
-  },
+  "review_lanes": {},
   "auto_upgrade": false,
   "compile_gate": true,
-  "item_lead": ["W"],
+  "item_lead": [],
   "verify_ignores_device_build": true,
   "reserve_per_ticket": true,
-  "sealed_review": ["W"],
+  "sealed_review": [],
   "review_tree_excludes": ["/build/", "/.dart_tool/", "/android/.gradle/", "/android/build/", "/android/app/build/", "/ios/Pods/", "/ios/.symlinks/", "/node_modules/", "/.idea/", "/var/", "/.tmp/", "/android/.kotlin/", "/flutter_*.log", "/.flutter-plugins", "/.flutter-plugins-dependencies", "/ios/Flutter/Generated.xcconfig", "/ios/Flutter/flutter_export_environment.sh", "/android/local.properties", "ephemeral/"],
   "queue_from_round": true,
-  "dart_mcp_required": ["W"],
-  "line": ["W", "Z", "cp", "F", "onv"],
+  "dart_mcp_required": [],
+  "line": ["."],
   "tiers": {
     "簡單": {
       "施工": "task",

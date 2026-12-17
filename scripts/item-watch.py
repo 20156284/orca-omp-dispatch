@@ -47,6 +47,22 @@ def ensure(p,chat,bot,is_home=False):
     s.update(home=is_home,revision=3,bot=bot,chat=chat,id=record['id'],on=True,checked=time.time())
     save(p,s)
 
+def live_items():
+    """已有專責預檢、負責程序在跑的事項免重複叫醒。暫停後仍可由待驗巡查跟進。"""
+    active=set()
+    for watch in (base.parent/'line-watch').glob('*'):
+        if watch.suffix or not watch.is_file():continue
+        try:
+            state=json.loads(watch.read_text())
+            if state.get('paused'):continue
+            plan=Path(state['plan'])
+            number=(plan/'.orca-事項').read_text().split()[0]
+            with (plan/'.line.lock').open('r') as lock:
+                try:fcntl.flock(lock,fcntl.LOCK_SH|fcntl.LOCK_NB)
+                except BlockingIOError:active.add(number)
+        except (OSError,ValueError,KeyError,IndexError):continue
+    return active
+
 def select(items,s,now):
     rows=[]
     for i in items:
@@ -84,10 +100,14 @@ def check(p):
         return 1
     s.pop('emptySince',None)
     # 叫醒过、事项还没动（版本没变）的留在 due 里，Bot 晚几轮才轮到也读得到
+    active=live_items()
     pending=s.setdefault('pending',{})
     wake=False
     for item in rows:
         key=str(item['number'])
+        if key in active:
+            pending.pop(key,None)
+            continue
         entry=pending.get(key,{'attempts':0})
         # 只有狀態變了才重新計；Bot 被喚醒後改寫等待原因不算變化
         if entry.setdefault('status',item['status']) != item['status']:
